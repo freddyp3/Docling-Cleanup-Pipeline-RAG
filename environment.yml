@@ -1,0 +1,13 @@
+# example yml for conda environment setup
+name: docling-cleanup
+channels:
+  - conda-forge
+  - defaults
+dependencies:
+  - python=3.12
+  - numpy=2.4
+  - pandas=3.0
+  - pip=26
+  - pip:
+    #- packages only available through pip here
+  
