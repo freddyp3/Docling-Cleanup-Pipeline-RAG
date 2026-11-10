@@ -1,0 +1,666 @@
+"use strict";
+pdfjsLib.GlobalWorkerOptions.workerSrc =
+  "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+
+const FURNITURE = [
+  { key: "1", value: "logo", label: "Logo" },
+  { key: "2", value: "header_footer", label: "Header/footer" },
+  { key: "3", value: "decorative", label: "Decorative" },
+  { key: "4", value: "other", label: "Other" },
+  { key: "0", value: "none", label: "Not furniture" },
+];
+const FURN_LABEL = Object.fromEntries(FURNITURE.map((f) => [f.value, f.label]));
+const CAPTION_RE = /^\s*(fig(ure|\.)?|figura|table|tableau|tab\.|exhibit|chart|graph|graphique|plate|map|carte|photo)\b/i;
+
+const S = {
+  tab: "furniture",
+  groups: [],
+  figures: [],
+  docs: new Map(), // stem -> doc JSON (with annotations)
+  summary: null,
+  filters: {
+    furniture: { status: "undecided", layer: "any" },
+    figures: { status: "unreviewed", doc: "" },
+    fix: { status: "unfixed", doc: "" },
+  },
+  list: [],
+  sel: 0,
+  member: 0, // selected member within a group
+  fixCaptions: null, // working caption selection in the fix tab...
+  fixFor: null, // ...and the item (key) it belongs to
+  renderSeq: 0, // bumped on every detail render; stale async renders check it and bail
+  shown: null, // the item whose detail is fully on screen (keys act on this one only)
+  noteDraft: null, // {key, value}: note text typed but not saved yet, kept across redraws
+};
+
+// ---------- actions ----------
+// Every change goes through one queue, so saves and undos reach the server in the order you pressed them.
+let actionChain = Promise.resolve();
+let actionsPending = 0;
+function enqueue(fn) {
+  actionsPending++;
+  const run = actionChain
+    .then(fn)
+    .catch((err) => toast(`Not saved: ${err.message}`))
+    .finally(() => { actionsPending--; });
+  actionChain = run;
+  return run;
+}
+
+// A decision key is ignored while an earlier change is still saving, so one press = one decision on
+// the item you are looking at, never a second decision on the same item.
+function decideAction(fn) {
+  if (actionsPending > 0) { toast("Still saving the last change…"); return false; }
+  enqueue(fn);
+  return true;
+}
+
+// The item on screen, or null while its detail is still loading.
+function shownItem() {
+  const item = S.list[S.sel];
+  return item && S.shown === item ? item : null;
+}
+const stale = (seq) => seq !== S.renderSeq;
+
+// ---------- helpers ----------
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const enc = encodeURIComponent;
+const thumb = (doc, idx) => `/thumb/${enc(doc)}/${idx}.png`;
+
+function shortDoc(stem) {
+  const id = stem.slice(0, 9);
+  const name = stem.slice(10).split("_(")[0].split("_").slice(0, 3).join(" ");
+  const date = (stem.match(/\)_(\d{2})(\d{2})(\d{4})_/) || []).slice(1);
+  return `${id} ${name}${date.length ? ` (${date[2]}-${date[1]}-${date[0]})` : ""}`;
+}
+
+async function api(path, body) {
+  const res = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+async function getDoc(stem) {
+  if (!S.docs.has(stem)) {
+    const d = await api(`/api/doc/${enc(stem)}`);
+    d.textByRef = Object.fromEntries(d.texts.map((t) => [t.ref, t]));
+    S.docs.set(stem, d);
+  }
+  return S.docs.get(stem);
+}
+
+function setEntry(doc, ref, entry) {
+  const d = S.docs.get(doc);
+  if (d) d.annotations[ref] = entry;
+}
+
+// ---------- PDF viewer ----------
+const V = {
+  pdfs: new Map(), // stem -> Promise<PDFDocumentProxy>
+  doc: null, page: 1, itemPage: 1, zoom: 1, task: null,
+  overlay: () => [], // function(page) -> list of boxes
+  onTextClick: null,
+};
+
+function loadPdf(stem) {
+  if (!V.pdfs.has(stem)) {
+    if (V.pdfs.size >= 4) {
+      const [oldest, p] = V.pdfs.entries().next().value;
+      V.pdfs.delete(oldest);
+      p.then((pdf) => pdf.destroy()).catch(() => {});
+    }
+    V.pdfs.set(stem, pdfjsLib.getDocument({ url: `/pdf/${enc(stem)}`, disableRange: true, disableStream: true }).promise);
+  }
+  return V.pdfs.get(stem);
+}
+
+async function showPdf(doc, page, overlay, onTextClick = null) {
+  V.doc = doc; V.page = page; V.itemPage = page; V.overlay = overlay; V.onTextClick = onTextClick;
+  await renderPage(true);
+}
+
+async function renderPage(scrollToItem = false) {
+  const { doc, page } = V;
+  if (!doc) return;
+  const d = await getDoc(doc);
+  const pdf = await loadPdf(doc);
+  if (doc !== V.doc || page !== V.page) return; // superseded
+  const nPages = pdf.numPages;
+  $("pg-label").textContent = `p. ${page} / ${nPages}`;
+  $("pdf-doc").textContent = shortDoc(doc);
+  $("pdf-doc").title = doc;
+
+  const p = await pdf.getPage(page);
+  if (doc !== V.doc || page !== V.page) return;
+  const base = p.getViewport({ scale: 1 });
+  const avail = $("pdf-scroll").clientWidth - 20;
+  const scale = (avail / base.width) * V.zoom;
+  const vp = p.getViewport({ scale });
+  const dpr = window.devicePixelRatio || 1;
+  const canvas = $("pdf-canvas");
+  canvas.width = Math.floor(vp.width * dpr);
+  canvas.height = Math.floor(vp.height * dpr);
+  canvas.style.width = `${vp.width}px`;
+  canvas.style.height = `${vp.height}px`;
+  $("pdf-page").style.width = `${vp.width}px`;
+  if (V.task) V.task.cancel();
+  V.task = p.render({ canvasContext: canvas.getContext("2d"), viewport: vp, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null });
+  V.task.promise.catch(() => {});
+
+  // Docling boxes are in Docling's page size; map them onto the rendered canvas.
+  const [dw, dh] = d.pages[page] || [base.width, base.height];
+  const sx = vp.width / dw, sy = vp.height / dh;
+  const ov = $("overlay");
+  ov.innerHTML = "";
+  let focus = null;
+  for (const b of V.overlay(page, d)) {
+    const el = document.createElement("div");
+    el.className = `box ${b.cls}`;
+    const [x0, y0, x1, y1] = b.bbox;
+    Object.assign(el.style, { left: `${x0 * sx - 2}px`, top: `${y0 * sy - 2}px`, width: `${(x1 - x0) * sx + 4}px`, height: `${(y1 - y0) * sy + 4}px` });
+    if (b.title) el.title = b.title;
+    if (b.ref && V.onTextClick) el.onclick = () => V.onTextClick(b.ref);
+    ov.appendChild(el);
+    if (b.focus) focus = el;
+  }
+  if (scrollToItem && focus) focus.scrollIntoView({ block: "center", inline: "center" });
+}
+
+function gotoPage(delta) {
+  if (!V.doc) return;
+  loadPdf(V.doc).then((pdf) => {
+    const next = Math.min(pdf.numPages, Math.max(1, V.page + delta));
+    if (next !== V.page) { V.page = next; renderPage(); }
+  });
+}
+$("pg-prev").onclick = () => gotoPage(-1);
+$("pg-next").onclick = () => gotoPage(1);
+$("pg-back").onclick = () => { V.page = V.itemPage; renderPage(true); };
+$("zoom-in").onclick = () => { V.zoom = Math.min(4, V.zoom * 1.25); renderPage(true); };
+$("zoom-out").onclick = () => { V.zoom = Math.max(0.5, V.zoom / 1.25); renderPage(true); };
+let resizeTimer;
+window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => renderPage(), 200); });
+
+// Overlay for one highlighted picture: its captions in green, other pictures dashed.
+function pictureOverlay(doc, idx, captions, { clickableTexts = false } = {}) {
+  return (page, d) => {
+    const boxes = [];
+    if (clickableTexts) {
+      for (const t of d.texts) {
+        if (t.page !== page || captions.includes(t.ref)) continue;
+        boxes.push({ bbox: t.bbox, cls: `text${CAPTION_RE.test(t.text) || t.label === "caption" ? " caplabel" : ""}`, ref: t.ref, title: `${t.label}: ${t.text}` });
+      }
+    }
+    for (const p of d.pictures) {
+      if (p.page === page && p.idx !== idx) boxes.push({ bbox: p.bbox, cls: "otherpic" });
+    }
+    for (const ref of captions) {
+      const t = d.textByRef[ref];
+      if (t && t.page === page) boxes.push({ bbox: t.bbox, cls: clickableTexts ? "text cap" : "cap", ref, title: t.text });
+    }
+    const pic = d.pictures[idx];
+    if (pic.page === page) boxes.push({ bbox: pic.bbox, cls: "pic", focus: true });
+    return boxes;
+  };
+}
+
+// ---------- tabs ----------
+const TABS = {};
+
+function setTab(tab) {
+  S.tab = tab;
+  for (const b of document.querySelectorAll("#tabs button")) b.classList.toggle("active", b.dataset.tab === tab);
+  S.sel = 0;
+  S.fixFor = null;
+  TABS[tab].enter();
+}
+for (const b of document.querySelectorAll("#tabs button")) b.onclick = () => setTab(b.dataset.tab);
+
+function renderFilters(defs) {
+  const f = S.filters[S.tab];
+  $("filters").innerHTML = defs
+    .map((d) => `<label>${esc(d.label)}<select data-k="${d.key}">${d.options
+      .map(([v, l]) => `<option value="${esc(v)}"${f[d.key] === v ? " selected" : ""}>${esc(l)}</option>`).join("")}</select></label>`)
+    .join("");
+  for (const s of $("filters").querySelectorAll("select")) {
+    s.onchange = () => { f[s.dataset.k] = s.value; S.sel = 0; s.blur(); refreshList(); };
+  }
+}
+
+function docOptions() {
+  return [["", "All docs"], ...S.summary.docs.map((d) => [d.doc, shortDoc(d.doc)])];
+}
+
+function refreshList(keepKey = null) {
+  const tab = TABS[S.tab];
+  S.list = tab.filter();
+  if (keepKey != null) {
+    const i = S.list.findIndex((x) => tab.key(x) === keepKey);
+    if (i >= 0) S.sel = i;
+  }
+  S.sel = Math.max(0, Math.min(S.sel, S.list.length - 1));
+  $("list-count").textContent = `${S.list.length} item${S.list.length === 1 ? "" : "s"}`;
+  const html = S.list.map((x, i) => `<div class="row${i === S.sel ? " sel" : ""}" data-i="${i}">${tab.row(x)}</div>`);
+  $("list").innerHTML = html.join("");
+  for (const r of $("list").querySelectorAll(".row")) r.onclick = () => select(+r.dataset.i);
+  showSelected();
+}
+
+function select(i) {
+  if (!S.list.length) return;
+  S.sel = Math.max(0, Math.min(i, S.list.length - 1));
+  S.member = 0;
+  for (const r of $("list").querySelectorAll(".row")) r.classList.toggle("sel", +r.dataset.i === S.sel);
+  const row = $("list").querySelector(`.row[data-i="${S.sel}"]`);
+  if (row) row.scrollIntoView({ block: "nearest" });
+  showSelected();
+}
+
+function showSelected() {
+  const seq = ++S.renderSeq;
+  S.shown = null;
+  const item = S.list[S.sel];
+  if (!item) {
+    $("detail-pane").innerHTML = `<p class="hint">Nothing here with these filters.</p>`;
+    $("overlay").innerHTML = "";
+    return;
+  }
+  TABS[S.tab].detail(item, seq);
+}
+
+// After a decision: move to the next item. If the decided item dropped out of the
+// filtered list, the next item is now at the same position. `pos` is where the item was
+// when you pressed the key (S.sel may have moved since, e.g. with j/k during the save).
+function advance(tab, item, pos) {
+  const key = tab.key(item);
+  S.list = tab.filter();
+  const still = S.list.findIndex((x) => tab.key(x) === key);
+  S.sel = still >= 0 ? still + 1 : pos;
+  refreshList();
+  updateStats();
+}
+
+// ---------- tab: furniture groups ----------
+TABS.furniture = {
+  key: (g) => g.id,
+  async enter() {
+    S.groups = await api("/api/groups");
+    renderFilters([
+      { key: "status", label: "Status", options: [["undecided", "Undecided"], ["decided", "Decided"], ["conflict", "Partial / mixed"], ["all", "All"]] },
+      { key: "layer", label: "02 says", options: [["any", "Any"], ["furniture", "All furniture"], ["body", "All body"], ["split", "Split"]] },
+    ]);
+    refreshList();
+  },
+  filter() {
+    const f = S.filters.furniture;
+    return S.groups.filter((g) => {
+      const st = g.decision == null ? "undecided" : g.decision === "partial" || g.decision === "mixed" ? "conflict" : "decided";
+      if (f.status !== "all" && !(f.status === st || (f.status === "undecided" && st === "conflict"))) return false;
+      const lay = g.furniture02 === g.size ? "furniture" : g.furniture02 === 0 ? "body" : "split";
+      return f.layer === "any" || f.layer === lay;
+    });
+  },
+  row(g) {
+    const [doc, idx] = g.rep;
+    const dec = g.decision == null ? "" : `<span class="badge ${g.decision === "partial" || g.decision === "mixed" ? "warn" : "done"}">${esc(FURN_LABEL[g.decision] || g.decision)}</span>`;
+    const odd = g.n_odd ? ` <span class="badge warn" title="pictures that look different from the rest">⚠ ${g.n_odd} odd</span>` : "";
+    return `<img loading="lazy" src="${thumb(doc, idx)}"><div class="meta"><div>×${g.size} · ${g.n_docs} doc${g.n_docs > 1 ? "s" : ""} ${dec}${odd}</div>
+      <div class="sub">02: ${g.furniture02} furniture / ${g.size - g.furniture02} body</div></div>`;
+  },
+  detail(g, seq) {
+    const LIMIT = 150;
+    const shown = g.showAll ? g.members : g.members.slice(0, LIMIT);
+    const conflict = g.decision === "partial" || g.decision === "mixed";
+    $("detail-pane").innerHTML = `
+      <h2>${g.size} picture${g.size > 1 ? "s" : ""} in ${g.n_docs} doc${g.n_docs > 1 ? "s" : ""}</h2>
+      <div class="sub">02: ${g.furniture02} furniture / ${g.size - g.furniture02} body${conflict ? ` · <span class="warn-text">members have different decisions (${g.decision})</span>` : ""}</div>
+      ${g.n_odd ? `<p class="warn-text">⚠ ${g.n_odd} picture${g.n_odd > 1 ? "s look" : " looks"} different from the rest (very different size on the page, or 02 put ${g.n_odd > 1 ? "them" : "it"} in a different layer). Shown first with an orange border: check ${g.n_odd > 1 ? "them" : "it"} before deciding, and ✕ any that don't belong.</p>` : ""}
+      <div class="actions">${FURNITURE.map((f) => `<button data-v="${f.value}" class="${g.decision === f.value ? "active" : ""}"><kbd>${f.key}</kbd>${f.label}</button>`).join("")}</div>
+      <p class="hint">Click a picture to see it in its PDF. ✕ = it doesn't belong in this group (it will be reviewed on its own).</p>
+      <div class="grid">${shown.map(([doc, idx], i) => `
+        <div class="member${i === S.member ? " sel" : ""}${i < g.n_odd ? " odd" : ""}" data-i="${i}" title="${esc(doc)}">
+          <img loading="lazy" src="${thumb(doc, idx)}">
+          ${g.size > 1 ? `<button class="wrong" data-i="${i}" title="Wrong group">✕</button>` : ""}
+          <div class="sub">${esc(shortDoc(doc).slice(0, 26))}</div>
+        </div>`).join("")}</div>
+      ${!g.showAll && g.members.length > LIMIT ? `<p><button id="show-all">Show all ${g.members.length}</button></p>` : ""}`;
+    for (const b of $("detail-pane").querySelectorAll(".actions button")) b.onclick = () => this.decide(b.dataset.v);
+    for (const m of $("detail-pane").querySelectorAll(".member")) {
+      m.onclick = () => { S.member = +m.dataset.i; showSelected(); };
+    }
+    for (const w of $("detail-pane").querySelectorAll(".wrong")) {
+      w.onclick = (e) => { e.stopPropagation(); this.ungroup(g, +w.dataset.i); };
+    }
+    const sa = $("show-all");
+    if (sa) sa.onclick = () => { g.showAll = true; showSelected(); };
+    S.shown = g;
+    const [doc, idx] = g.members[Math.min(S.member, g.members.length - 1)];
+    getDoc(doc).then((d) => { if (!stale(seq)) showPdf(doc, d.pictures[idx].page, pictureOverlay(doc, idx, [])); });
+  },
+  decide(value) {
+    const g = shownItem();
+    if (!g) return;
+    const pos = S.sel;
+    decideAction(async () => {
+      await api("/api/group_decide", { group: g.id, furniture: value });
+      g.decision = value;
+      for (const [doc, idx] of g.members) {
+        const d = S.docs.get(doc);
+        if (d) d.annotations[d.pictures[idx].ref] = { ...(d.annotations[d.pictures[idx].ref] || {}), furniture: value, furniture_source: "group" };
+      }
+      advance(this, g, pos);
+    });
+  },
+  ungroup(g, i) {
+    if (shownItem() !== g) return;
+    const [doc, idx] = g.members[i];
+    decideAction(async () => {
+      const r = await api("/api/ungroup", { doc, idx });
+      const d = S.docs.get(doc);
+      if (d) d.annotations[d.pictures[idx].ref] = r.entry;
+      S.groups = await api("/api/groups");
+      S.member = Math.max(0, i - 1);
+      refreshList(g.id);
+      updateStats();
+    });
+  },
+  key_(e) {
+    const f = FURNITURE.find((x) => x.key === e.key);
+    if (f) { this.decide(f.value); return true; }
+    return false;
+  },
+};
+
+// ---------- tab: figures & captions ----------
+async function captionTexts(doc, refs) {
+  const d = await getDoc(doc);
+  return refs.map((r) => d.textByRef[r]?.text ?? r);
+}
+
+function figureCaptions(d, idx) {
+  const pic = d.pictures[idx];
+  const e = d.annotations[pic.ref] || {};
+  return e.fixed ? e.captions : pic.captions02;
+}
+
+const VERDICT_BADGE = { correct: "done", intended: "done", incorrect: "bad", missing: "bad" };
+
+function figureRow(f) {
+  const v = f.verdict ? `<span class="badge ${f.fixed ? "done" : VERDICT_BADGE[f.verdict]}">${esc(f.verdict)}${f.fixed ? " · fixed" : ""}</span>` : "";
+  return `<img loading="lazy" src="${thumb(f.doc, f.idx)}"><div class="meta"><div>${esc(shortDoc(f.doc))}</div>
+    <div class="sub">p. ${f.page} · ${f.has_caption ? "caption" : "no caption"}${f.added_by_02 ? " · added by 02" : ""} ${v}</div></div>`;
+}
+
+async function figureHeader(f, d) {
+  const pic = d.pictures[f.idx];
+  const e = d.annotations[pic.ref] || {};
+  return `<h2>${esc(shortDoc(f.doc))} · p. ${f.page}</h2>
+    <div class="sub">${esc(pic.ref)} · ${pic.img_w}×${pic.img_h}px · ${(pic.area_frac * 100).toFixed(1)}% of page
+      ${f.added_by_02 ? ' · <span class="warn-text">caption added by 02 post-processing</span>' : ""}
+      ${e.caption_verdict ? ` · verdict: <b>${esc(e.caption_verdict)}</b>${e.fixed ? " (fixed)" : ""}` : ""}</div>
+    <img class="big-thumb" src="${thumb(f.doc, f.idx)}">`;
+}
+
+const figKey = (f) => `${f.doc}#${f.idx}`;
+
+// The note box shows unsaved typed text if there is any, so a redraw (e.g. clicking the PDF)
+// never wipes what you typed.
+function noteBox(f, d) {
+  const e = d.annotations[d.pictures[f.idx].ref] || {};
+  const draft = S.noteDraft && S.noteDraft.key === figKey(f) ? S.noteDraft.value : null;
+  const wasFocused = document.activeElement && document.activeElement.id === "note" && draft != null;
+  return `<label class="hint">Note (why it changed)<textarea id="note"${wasFocused ? " data-refocus" : ""}>${esc(draft ?? e.note ?? "")}</textarea></label>`;
+}
+
+function bindNote(f, d) {
+  const ta = $("note");
+  const key = figKey(f);
+  if (ta.hasAttribute("data-refocus")) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
+  ta.oninput = () => { S.noteDraft = { key, value: ta.value }; };
+  ta.onchange = () => {
+    const value = ta.value;
+    enqueue(async () => {
+      const r = await api("/api/picture", { doc: f.doc, idx: f.idx, fields: { note: value || null } });
+      setEntry(f.doc, d.pictures[f.idx].ref, r.entry);
+      if (S.noteDraft && S.noteDraft.key === key && S.noteDraft.value === value) S.noteDraft = null;
+    });
+  };
+  ta.onkeydown = (e) => { if (e.key === "Escape") ta.blur(); };
+}
+
+async function saveFigure(f, fields, tab, pos) {
+  const d = await getDoc(f.doc);
+  const r = await api("/api/picture", { doc: f.doc, idx: f.idx, fields });
+  setEntry(f.doc, d.pictures[f.idx].ref, r.entry);
+  S.figures = await api("/api/figures");
+  advance(tab, f, pos);
+}
+
+// A decision on the figure on screen (ignored while it is still loading or another save is running).
+function decideFigure(f, fields, tab) {
+  if (!f || shownItem() !== f) return false;
+  const pos = S.sel;
+  return decideAction(() => saveFigure(f, fields, tab, pos));
+}
+
+// Picture is actually furniture: pull it out of its group and set its category.
+function reclassify(f, value, tab) {
+  return decideFigure(f, { furniture: value, furniture_source: "single", ungrouped: true }, tab);
+}
+
+TABS.figures = {
+  key: (f) => `${f.doc}#${f.idx}`,
+  async enter() {
+    S.summary = S.summary || (await api("/api/summary"));
+    S.figures = await api("/api/figures");
+    renderFilters([
+      { key: "status", label: "Status", options: [["unreviewed", "Unreviewed"], ["all", "All"], ["correct", "Correct"], ["incorrect", "Incorrect"], ["intended", "No caption: intended"], ["missing", "No caption: missing"]] },
+      { key: "doc", label: "Document", options: docOptions() },
+    ]);
+    refreshList();
+  },
+  filter() {
+    const f = S.filters.figures;
+    return S.figures.filter((x) =>
+      (!f.doc || x.doc === f.doc) &&
+      (f.status === "all" || (f.status === "unreviewed" ? !x.verdict : x.verdict === f.status)));
+  },
+  row: figureRow,
+  async detail(f, seq) {
+    const d = await getDoc(f.doc);
+    const caps = figureCaptions(d, f.idx);
+    const texts = await captionTexts(f.doc, caps);
+    const header = await figureHeader(f, d);
+    if (stale(seq)) return; // you moved on while this was loading
+    const e = d.annotations[d.pictures[f.idx].ref] || {};
+    const btn = (k, v, label) => `<button data-v="${v}" class="${e.caption_verdict === v ? "active" : ""}"><kbd>${k}</kbd>${label}</button>`;
+    $("detail-pane").innerHTML = `${header}
+      ${caps.length
+        ? texts.map((t) => `<div class="caption-box">${esc(t)}</div>`).join("")
+        : `<div class="caption-box none">No caption assigned</div>`}
+      <div class="actions">${caps.length
+        ? btn("c", "correct", "Caption correct") + btn("x", "incorrect", "Caption incorrect")
+        : btn("i", "intended", "No caption is right") + btn("m", "missing", "Caption missing")}</div>
+      <div class="actions"><span class="hint">Actually furniture:</span>${FURNITURE.slice(0, 4).map((x) => `<button data-f="${x.value}"><kbd>${x.key}</kbd>${x.label}</button>`).join("")}</div>
+      ${noteBox(f, d)}`;
+    for (const b of $("detail-pane").querySelectorAll("button[data-v]")) b.onclick = () => decideFigure(f, { caption_verdict: b.dataset.v }, this);
+    for (const b of $("detail-pane").querySelectorAll("button[data-f]")) b.onclick = () => reclassify(f, b.dataset.f, this);
+    bindNote(f, d);
+    S.shown = f;
+    showPdf(f.doc, f.page, pictureOverlay(f.doc, f.idx, caps));
+  },
+  key_(e) {
+    const f = shownItem();
+    if (!f) return false;
+    const map = f.has_caption ? { c: "correct", x: "incorrect" } : { i: "intended", m: "missing" };
+    if (map[e.key]) { decideFigure(f, { caption_verdict: map[e.key] }, this); return true; }
+    const fu = FURNITURE.slice(0, 4).find((x) => x.key === e.key);
+    if (fu) { reclassify(f, fu.value, this); return true; }
+    if (e.key === "n") { $("note").focus(); return true; }
+    return false;
+  },
+};
+
+// ---------- tab: fix queue ----------
+TABS.fix = {
+  key: (f) => `${f.doc}#${f.idx}`,
+  async enter() {
+    S.summary = S.summary || (await api("/api/summary"));
+    S.figures = await api("/api/figures");
+    renderFilters([
+      { key: "status", label: "Status", options: [["unfixed", "To fix"], ["fixed", "Fixed"], ["all", "All"]] },
+      { key: "doc", label: "Document", options: docOptions() },
+    ]);
+    refreshList();
+  },
+  filter() {
+    const f = S.filters.fix;
+    return S.figures.filter((x) =>
+      (x.verdict === "incorrect" || x.verdict === "missing") &&
+      (!f.doc || x.doc === f.doc) &&
+      (f.status === "all" || (f.status === "fixed") === x.fixed));
+  },
+  row: figureRow,
+  async detail(f, seq) {
+    const d = await getDoc(f.doc);
+    const pic = d.pictures[f.idx];
+    const orig = await captionTexts(f.doc, pic.captions02);
+    const header = await figureHeader(f, d);
+    if (stale(seq)) return; // you moved on while this was loading
+    // The working selection belongs to one picture; any other picture starts from its own captions.
+    if (S.fixFor !== figKey(f)) {
+      S.fixFor = figKey(f);
+      S.fixCaptions = [...figureCaptions(d, f.idx)];
+    }
+    const sel = S.fixCaptions;
+    $("detail-pane").innerHTML = `${header}
+      <div class="hint">02 caption:</div>
+      ${orig.length ? orig.map((t) => `<div class="caption-box none">${esc(t)}</div>`).join("") : `<div class="caption-box none">none</div>`}
+      <div class="hint" style="margin-top:8px">New caption (click text boxes on the PDF to add or remove; use ◀ ▶ for other pages):</div>
+      ${sel.length ? sel.map((r) => `<div class="caption-box"><button data-rm="${esc(r)}">✕</button>${esc(d.textByRef[r]?.text ?? r)}<div class="sub">p. ${d.textByRef[r]?.page ?? "?"} · ${esc(d.textByRef[r]?.label ?? "")}</div></div>`).join("") : `<div class="caption-box none">none selected</div>`}
+      <div class="actions">
+        <button id="fix-save" class="active"><kbd>⏎</kbd>Save fix</button>
+        <button id="fix-reset">Reset to 02</button>
+        ${f.verdict === "missing" ? `<button id="fix-intended">Actually intended (no caption)</button>` : ""}
+      </div>
+      ${noteBox(f, d)}`;
+    for (const b of $("detail-pane").querySelectorAll("button[data-rm]")) b.onclick = () => this.toggle(b.dataset.rm);
+    $("fix-save").onclick = () => this.save();
+    $("fix-reset").onclick = () => { S.fixCaptions = [...pic.captions02]; showSelected(); };
+    const fi = $("fix-intended");
+    if (fi) fi.onclick = () => { if (decideFigure(f, { caption_verdict: "intended", captions: null, fixed: null }, this)) S.fixFor = null; };
+    bindNote(f, d);
+    S.shown = f;
+    const keepPage = V.doc === f.doc && V.itemPage === f.page ? V.page : f.page;
+    V.doc = f.doc; V.itemPage = f.page; V.page = keepPage;
+    V.overlay = pictureOverlay(f.doc, f.idx, sel, { clickableTexts: true });
+    V.onTextClick = (ref) => this.toggle(ref);
+    renderPage(keepPage === f.page);
+  },
+  toggle(ref) {
+    const f = shownItem();
+    if (!f || S.fixFor !== figKey(f)) return;
+    const i = S.fixCaptions.indexOf(ref);
+    if (i >= 0) S.fixCaptions.splice(i, 1); else S.fixCaptions.push(ref);
+    showSelected();
+  },
+  save() {
+    const f = shownItem();
+    if (!f || S.fixFor !== figKey(f)) return;
+    // Next time this picture is shown it starts from what was saved.
+    if (decideFigure(f, { captions: [...S.fixCaptions], fixed: true }, this)) S.fixFor = null;
+  },
+  key_(e) {
+    if (e.key === "Enter") { this.save(); return true; }
+    if (e.key === "n") { $("note").focus(); return true; }
+    return false;
+  },
+};
+
+// ---------- undo ----------
+let toastTimer;
+function toast(msg) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 2500);
+}
+
+// Each z joins the same queue as saves, so it runs after any change you made before it,
+// and each press undoes exactly one step. If an undo fails (or there's nothing left),
+// the presses still waiting are dropped rather than firing later.
+let undoGen = 0;
+function undo() {
+  const gen = undoGen;
+  enqueue(async () => {
+    if (gen !== undoGen) return;
+    try {
+      await undoOne();
+    } catch (err) {
+      undoGen++;
+      throw err;
+    }
+  });
+}
+
+async function undoOne() {
+  {
+    const { undone } = await api("/api/undo", {});
+    if (!undone) { undoGen++; toast("Nothing to undo"); return; }
+    for (const doc of undone.docs) S.docs.delete(doc); // drop stale annotations
+    const [doc, idx] = undone.focus;
+    S.member = 0;
+    S.fixFor = null;
+    if (S.tab === "furniture") {
+      S.groups = await api("/api/groups");
+      const g = S.groups.find((x) => x.members.some(([d, i]) => d === doc && i === idx));
+      refreshList(g ? g.id : null);
+    } else {
+      S.figures = await api("/api/figures");
+      refreshList(`${doc}#${idx}`);
+    }
+    updateStats();
+    toast(`Undid: ${undone.label}${undone.remaining ? ` (${undone.remaining} more)` : ""}`);
+  }
+}
+
+// ---------- keyboard ----------
+document.addEventListener("keydown", (e) => {
+  if (e.target.closest("textarea, input, select") || e.metaKey || e.ctrlKey || e.altKey) return;
+  if ($("help").open) return;
+  // Holding a key down must not repeat a decision or an undo; only navigation may repeat.
+  if (e.repeat && !["j", "k", "ArrowDown", "ArrowUp", "[", "]"].includes(e.key)) { e.preventDefault(); return; }
+  let handled = true;
+  switch (e.key) {
+    case "j": case "ArrowDown": select(S.sel + 1); break;
+    case "k": case "ArrowUp": select(S.sel - 1); break;
+    case "[": gotoPage(-1); break;
+    case "]": gotoPage(1); break;
+    case "b": $("pg-back").click(); break;
+    case "=": case "+": $("zoom-in").click(); break;
+    case "-": $("zoom-out").click(); break;
+    case "?": $("help").showModal(); break;
+    case "z": undo(); break;
+    default: handled = TABS[S.tab].key_(e);
+  }
+  if (handled) e.preventDefault();
+});
+$("help-btn").onclick = () => $("help").showModal();
+
+// ---------- stats ----------
+async function updateStats() {
+  S.summary = await api("/api/summary");
+  const t = S.summary.docs.reduce((a, d) => {
+    for (const k of ["pictures", "furniture_decided", "figures", "captions_checked", "to_fix"]) a[k] = (a[k] || 0) + d[k];
+    return a;
+  }, {});
+  $("stats").textContent = `furniture decided ${t.furniture_decided}/${t.pictures} · captions checked ${t.captions_checked}/${t.figures} figures · to fix ${t.to_fix}`;
+}
+
+(async () => {
+  await updateStats();
+  setTab("furniture");
+})();

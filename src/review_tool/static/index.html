@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Figure Review</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+</head>
+<body>
+<header>
+  <strong class="title">Figure review</strong>
+  <nav id="tabs">
+    <button data-tab="furniture">Furniture groups</button>
+    <button data-tab="figures">Figures &amp; captions</button>
+    <button data-tab="fix">Fix queue</button>
+  </nav>
+  <span id="stats"></span>
+  <button id="help-btn" title="Keyboard shortcuts">?</button>
+</header>
+
+<main>
+  <section id="list-pane">
+    <div id="filters"></div>
+    <div id="list-count"></div>
+    <div id="list"></div>
+  </section>
+  <section id="detail-pane"></section>
+  <section id="pdf-pane">
+    <div id="pdf-toolbar">
+      <button id="pg-prev" title="Previous page ([)">◀</button>
+      <span id="pg-label">–</span>
+      <button id="pg-next" title="Next page (])">▶</button>
+      <button id="zoom-out" title="Zoom out (-)">−</button>
+      <button id="zoom-in" title="Zoom in (=)">+</button>
+      <button id="pg-back" title="Back to the item's page (b)">↺ item</button>
+      <span id="pdf-doc"></span>
+    </div>
+    <div id="pdf-scroll"><div id="pdf-page"><canvas id="pdf-canvas"></canvas><div id="overlay"></div></div></div>
+  </section>
+</main>
+
+<dialog id="help">
+  <h3>Keyboard shortcuts</h3>
+  <table>
+    <tr><th colspan="2">Everywhere</th></tr>
+    <tr><td>j / ↓, k / ↑</td><td>next / previous item</td></tr>
+    <tr><td>[ / ]</td><td>previous / next PDF page</td></tr>
+    <tr><td>b</td><td>back to the item's page</td></tr>
+    <tr><td>- / =</td><td>zoom out / in</td></tr>
+    <tr><td>z</td><td>undo the last change (press again to go further back)</td></tr>
+    <tr><th colspan="2">Furniture groups</th></tr>
+    <tr><td>1 2 3 4</td><td>logo · header/footer · decorative · other</td></tr>
+    <tr><td>0</td><td>not furniture (real figure)</td></tr>
+    <tr><th colspan="2">Figures &amp; captions</th></tr>
+    <tr><td>c / x</td><td>caption correct / incorrect</td></tr>
+    <tr><td>i / m</td><td>no caption: intended / missing</td></tr>
+    <tr><td>1 2 3 4</td><td>it's actually furniture (pulls it out of its group)</td></tr>
+    <tr><td>n</td><td>write a note</td></tr>
+    <tr><th colspan="2">Fix queue</th></tr>
+    <tr><td>click a text box</td><td>add / remove it as this picture's caption</td></tr>
+    <tr><td>Enter</td><td>save fix</td></tr>
+  </table>
+  <form method="dialog"><button>Close</button></form>
+</dialog>
+
+<div id="toast" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
