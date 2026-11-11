@@ -14,16 +14,28 @@
     <button data-tab="furniture">Furniture groups</button>
     <button data-tab="figures">Figures &amp; captions</button>
     <button data-tab="fix">Fix queue</button>
+    <button data-tab="bydoc">By document</button>
   </nav>
   <span id="stats"></span>
   <button id="help-btn" title="Keyboard shortcuts">?</button>
 </header>
+
+<div id="bydoc-bar" hidden>
+  <select id="by-doc" title="Document (pages with pictures checked)"></select>
+  <button id="by-prev" title="Previous page ([)">◀</button>
+  <label>Page <input id="by-page" type="number" min="1"> of <span id="by-pages">–</span></label>
+  <button id="by-next" title="Next page (])">▶</button>
+  <span id="by-status" class="badge"></span>
+  <span id="by-progress"></span>
+  <button id="by-accept" title="Save 02's answer for every picture on this page that has no decision yet"><kbd>a</kbd>Accept 02 for this page</button>
+</div>
 
 <main>
   <section id="list-pane">
     <div id="filters"></div>
     <div id="list-count"></div>
     <div id="list"></div>
+    <div id="pic-controls"></div>
   </section>
   <section id="detail-pane"></section>
   <section id="pdf-pane">
@@ -45,7 +57,7 @@
   <table>
     <tr><th colspan="2">Everywhere</th></tr>
     <tr><td>j / ↓, k / ↑</td><td>next / previous item</td></tr>
-    <tr><td>[ / ]</td><td>previous / next PDF page</td></tr>
+    <tr><td>[ / ]</td><td>previous / next PDF page (By document: previous / next page to review)</td></tr>
     <tr><td>b</td><td>back to the item's page</td></tr>
     <tr><td>- / =</td><td>zoom out / in</td></tr>
     <tr><td>z</td><td>undo the last change (press again to go further back)</td></tr>
@@ -60,6 +72,14 @@
     <tr><th colspan="2">Fix queue</th></tr>
     <tr><td>click a text box</td><td>add / remove it as this picture's caption</td></tr>
     <tr><td>Enter</td><td>save fix</td></tr>
+    <tr><th colspan="2">By document</th></tr>
+    <tr><td>j / k</td><td>next / previous picture on the page</td></tr>
+    <tr><td>a</td><td>accept 02 for every picture on the page that has no decision yet</td></tr>
+    <tr><td>1 2 3 4 / 0</td><td>furniture category / not furniture, for the selected picture only</td></tr>
+    <tr><td>g</td><td>apply the selected picture's furniture decision to its whole group</td></tr>
+    <tr><td>c / x, i / m</td><td>caption correct / incorrect, no caption: intended / missing</td></tr>
+    <tr><td>click a text box, Enter</td><td>add / remove it as the caption, save the caption</td></tr>
+    <tr><td>n</td><td>write a note</td></tr>
   </table>
   <form method="dialog"><button>Close</button></form>
 </dialog>

@@ -243,3 +243,204 @@ def test_bad_edit_leaves_no_undo_step(data_dir):
     with pytest.raises(ValueError):
         state.update_picture("doc_a", 0, {"furniture": "banana"})
     assert state.undo() is None
+
+
+# ---------- by document: page endpoint, defaults from 02, accept 02 ----------
+
+
+@pytest.fixture
+def page_dir(tmp_path: Path) -> Path:
+    """doc_a page 2 has a figure with a caption, a figure without one and a logo; the same logo is
+    also on doc_a page 1 and in doc_b. Docling keeps furniture in the body tree (as in the real data)."""
+    logo, chart, photo = png_uri(0.3), png_uri(0.8), png_uri(0.5, size=(40, 80))
+    texts = [
+        text(0, 2, "Figure 1: Location map"),
+        {**text(1, 2, "ACME Corp", label="page_header"), "content_layer": "furniture"},
+        text(2, 2, "1 Introduction", label="section_header"),
+        text(3, 2, "first bullet", label="list_item"),
+        text(4, 3, "Text on the last page", label="text"),
+    ]
+    groups = [{"self_ref": "#/groups/0", "label": "list", "children": [{"$ref": "#/texts/3"}]}]
+    order = ["#/pictures/0", "#/texts/1", "#/texts/2", "#/pictures/3", "#/pictures/1", "#/groups/0", "#/pictures/2", "#/texts/4"]
+
+    def doc_a(layers, captions):
+        pics = [
+            picture(0, 1, logo, layers[0]),
+            {**picture(1, 2, chart, "body", captions), "children": [{"$ref": "#/texts/0"}]},
+            picture(2, 2, photo, "body"),
+            picture(3, 2, logo, layers[1]),
+        ]
+        doc = make_doc(pics, texts, n_pages=3)
+        doc.update(groups=groups, body={"children": [{"$ref": r} for r in order]}, furniture={"children": []})
+        return doc
+
+    stages = {
+        "01_raw_docling": (doc_a(("body", "body"), []), make_doc([picture(0, 1, logo, "body")], [])),
+        "02_post_processed": (
+            doc_a(("furniture", "furniture"), ["#/texts/0"]),
+            make_doc([picture(0, 1, logo, "furniture")], []),
+        ),
+    }
+    for stage, docs in stages.items():
+        (tmp_path / stage).mkdir()
+        for name, d in zip(("doc_a", "doc_b"), docs):
+            (tmp_path / stage / f"{name}.json").write_text(json.dumps(d))
+    (tmp_path / "00_source_pdfs").mkdir()
+    return tmp_path
+
+
+def by_idx(page: dict) -> dict[int, dict]:
+    return {p["idx"]: p for p in page["pictures"]}
+
+
+def test_page_lists_pictures_texts_and_reading_order(page_dir):
+    state = ReviewState(page_dir, max_distance=5, log=lambda *_: None)
+    page = state.page("doc_a", 2)
+
+    assert (page["doc"], page["page"], page["n_pages"]) == ("doc_a", 2, 3)
+    assert [p["idx"] for p in page["pictures"]] == [1, 2, 3]
+    assert {t["ref"] for t in page["texts"]} == {"#/texts/0", "#/texts/1", "#/texts/2", "#/texts/3"}
+
+    # Reading order of this page only. The caption sits under its picture, the list item under its
+    # (unlisted) group, and furniture is told apart by content_layer, not by which tree it is in.
+    assert [(i["ref"], i["label"], i["layer"], i["depth"]) for i in page["items"]] == [
+        ("#/texts/1", "page_header", "furniture", 0),
+        ("#/texts/2", "section_header", "body", 0),
+        ("#/pictures/3", "picture", "furniture", 0),
+        ("#/pictures/1", "picture", "body", 0),
+        ("#/texts/0", "caption", "body", 1),
+        ("#/texts/3", "list_item", "body", 1),
+        ("#/pictures/2", "picture", "body", 0),
+    ]
+    items = {i["ref"]: i for i in page["items"]}
+    assert items["#/texts/2"]["text"] == "1 Introduction"
+    assert items["#/pictures/1"]["idx"] == 1 and "idx" not in items["#/texts/0"]
+
+    # A page without pictures still lists its items and counts as checked.
+    last = state.page("doc_a", 3)
+    assert last["pictures"] == [] and [i["ref"] for i in last["items"]] == ["#/texts/4"] and last["checked"]
+    with pytest.raises(KeyError):
+        state.page("doc_a", 4)
+
+
+def test_page_defaults_come_from_02_until_a_decision_is_saved(page_dir):
+    state = ReviewState(page_dir, max_distance=5, log=lambda *_: None)
+    page = state.page("doc_a", 2)
+    chart, photo, logo = (by_idx(page)[i] for i in (1, 2, 3))
+
+    # Nothing saved: 02's layer and captions are shown, and nothing counts as decided.
+    assert all(p["entry"] == {} and not p["decided"] for p in page["pictures"])
+    assert (chart["layer"], chart["captions"], chart["has_caption"]) == ("body", ["#/texts/0"], True)
+    assert (photo["layer"], photo["captions"]) == ("body", [])
+    assert logo["layer"] == "furniture"
+    assert not page["checked"]
+    assert page["progress"] == {"pic_pages": 2, "pages_checked": 0}
+
+    # What accepting 02 would save. 02 has no furniture category, so the logo is left alone.
+    assert chart["accept"] == {"furniture": "none", "furniture_source": "single", "caption_verdict": "correct"}
+    assert photo["accept"] == {"furniture": "none", "furniture_source": "single", "caption_verdict": "intended"}
+    assert logo["accept"] is None
+    assert logo["group"]["others"] == 2 and logo["group"]["decision"] is None
+    assert chart["group"] is None
+
+    # A saved decision replaces the default.
+    state.update_picture("doc_a", 1, {"furniture": "logo"})
+    state.update_picture("doc_a", 2, {"furniture": "none", "captions": ["#/texts/2"], "fixed": True})
+    chart, photo = (by_idx(state.page("doc_a", 2))[i] for i in (1, 2))
+    assert chart["layer"] == "furniture" and chart["decided"] and chart["accept"] is None
+    assert photo["captions"] == ["#/texts/2"] and not photo["decided"]  # a figure also needs a caption verdict
+    assert photo["accept"] == {"caption_verdict": "correct"}
+
+
+def test_accept_page_is_one_undo_step(page_dir):
+    state = ReviewState(page_dir, max_distance=5, log=lambda *_: None)
+    state.update_picture("doc_b", 0, {"note": "earlier step"})
+
+    result = state.accept_page("doc_a", 2)
+    assert result["count"] == 2 and result["skipped"] == 1  # the logo still needs a category
+    assert set(result["entries"]) == {"#/pictures/1", "#/pictures/2"}
+    assert state.entry("doc_a", 1)["caption_verdict"] == "correct"
+    assert state.entry("doc_a", 2)["caption_verdict"] == "intended"
+    assert state.entry("doc_a", 3) == {}
+    assert not state.page("doc_a", 2)["checked"]
+
+    undone = state.undo()  # one press takes back the whole page
+    assert undone["label"] == "accept 02 on p. 2 (2 pictures)" and undone["focus"] == ["doc_a", 1]
+    assert undone["refs"] == [["doc_a", "#/pictures/1"], ["doc_a", "#/pictures/2"]]
+    assert state.entry("doc_a", 1) == {} and state.entry("doc_a", 2) == {}
+    assert state.entry("doc_b", 0)["note"] == "earlier step"  # the step before it is untouched
+    assert AnnotationStore(page_dir / "03_manual_refined" / "annotations").doc("doc_a") == {}
+
+    assert state.undo()["label"] == "note"
+    assert state.undo() is None
+
+
+def test_accept_fills_only_what_is_missing_and_takes_the_category_from_the_group(page_dir):
+    state = ReviewState(page_dir, max_distance=5, log=lambda *_: None)
+    state.update_picture("doc_b", 0, {"furniture": "logo", "furniture_source": "single"})  # same logo, other doc
+    state.update_picture("doc_a", 1, {"furniture": "none"})  # figure, caption not checked yet
+    state.update_picture("doc_a", 2, {"furniture": "decorative", "note": "mine"})  # disagrees with 02
+    steps = len(state.undo_stack)
+
+    assert state.page("doc_a", 2)["pictures"][2]["group"]["decision"] == "logo"
+    result = state.accept_page("doc_a", 2)
+    assert result["count"] == 2 and result["skipped"] == 0
+    assert len(state.undo_stack) == steps + 1
+
+    assert state.entry("doc_a", 3)["furniture"] == "logo"  # from its group
+    assert state.entry("doc_a", 3)["furniture_source"] == "group"
+    assert "caption_verdict" not in state.entry("doc_a", 3)  # furniture gets no caption verdict
+    assert state.entry("doc_a", 1)["caption_verdict"] == "correct"
+    assert state.entry("doc_a", 2)["furniture"] == "decorative" and state.entry("doc_a", 2)["note"] == "mine"
+
+    page = state.page("doc_a", 2)
+    assert page["checked"] and page["progress"] == {"pic_pages": 2, "pages_checked": 1}
+    summary = next(d for d in state.summary()["docs"] if d["doc"] == "doc_a")
+    assert (summary["pic_pages"], summary["pages_checked"]) == (2, 1)
+
+    # Nothing left to accept: no change and no extra undo step.
+    assert state.accept_page("doc_a", 2)["count"] == 0
+    assert len(state.undo_stack) == steps + 1
+
+    # A group whose members disagree gives no category.
+    state.update_picture("doc_b", 0, {"furniture": "header_footer"})
+    assert state.accept_page("doc_a", 1) == {"count": 0, "skipped": 1, "entries": {}}
+
+
+def test_page_and_accept_routes(page_dir):
+    import threading
+    import urllib.error
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+
+    from src.review_tool.server import make_handler
+
+    state = ReviewState(page_dir, max_distance=5, log=lambda *_: None)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(state))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+
+    def call(path, body=None):
+        data = json.dumps(body).encode() if body is not None else None
+        with urllib.request.urlopen(urllib.request.Request(base + path, data=data)) as res:
+            return json.loads(res.read())
+
+    try:
+        page = call("/api/page/doc_a/2")
+        assert [p["idx"] for p in page["pictures"]] == [1, 2, 3] and len(page["items"]) == 7
+        for bad in ("/api/page/doc_a/9", "/api/page/nope/1", "/api/page/doc_a/x"):
+            with pytest.raises(urllib.error.HTTPError) as err:
+                call(bad)
+            assert err.value.code == 404
+        assert "order" not in call("/api/doc/doc_a")
+
+        assert call("/api/accept_page", {"doc": "doc_a", "page": 2})["count"] == 2
+        assert call("/api/page/doc_a/2")["pictures"][0]["decided"]
+        assert call("/api/undo", {})["undone"]["label"].startswith("accept 02")
+        assert not call("/api/page/doc_a/2")["pictures"][0]["decided"]
+        with pytest.raises(urllib.error.HTTPError) as err:
+            call("/api/accept_page", {"doc": "nope", "page": 1})
+        assert err.value.code == 400
+    finally:
+        server.shutdown()
+        server.server_close()

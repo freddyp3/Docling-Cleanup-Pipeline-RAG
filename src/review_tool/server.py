@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-from . import CAPTION_VERDICTS, NOT_FURNITURE
+from . import CAPTION_VERDICTS, FURNITURE_CATEGORIES, NOT_FURNITURE
 from .cache import build_cache, doc_stems, load_cached_doc
 from .grouping import group_pictures
 from .store import AnnotationStore, validate
@@ -58,6 +58,13 @@ class ReviewState:
         log(f"[groups] grouping {len(items)} pictures")
         self.base_groups = {f"g{i}": g for i, g in enumerate(group_pictures(items, max_distance=max_distance))}
         log(f"[groups] {len(self.base_groups)} groups")
+        self.group_of = {m: gid for gid, members in self.base_groups.items() for m in members}
+        # doc -> {page: [picture idx, ...]}, only pages that have pictures
+        self.page_pics: dict[str, dict[int, list[int]]] = {}
+        for stem, d in self.docs.items():
+            pages = self.page_pics.setdefault(stem, {})
+            for p in d["pictures"]:
+                pages.setdefault(p["page"], []).append(p["idx"])
 
     # --- helpers -------------------------------------------------------------
 
@@ -158,6 +165,120 @@ class ReviewState:
         self._record([(doc, ref)], "wrong group", (doc, idx))
         return self.store.update(doc, ref, {"ungrouped": True, "furniture": None, "furniture_source": None})
 
+    # --- by document ---------------------------------------------------------
+    # 02 is the starting point: a picture with no saved decision is shown with 02's layer and
+    # captions. It only counts as decided once the reviewer (or "accept 02") has saved it.
+
+    def is_decided(self, doc: str, idx: int) -> bool:
+        """Furniture pictures need a category; real figures also need a caption verdict."""
+        e = self.entry(doc, idx)
+        furn = e.get("furniture")
+        return bool(furn) and (furn != NOT_FURNITURE or bool(e.get("caption_verdict")))
+
+    def group_info(self, doc: str, idx: int) -> dict | None:
+        """The cross-document group a picture is in, or None if it is alone or was pulled out.
+        `decision` is the furniture value its decided members agree on (None if none or mixed)."""
+        if self.entry(doc, idx).get("ungrouped"):
+            return None
+        gid = self.group_of[(doc, idx)]
+        members = self.group_members(gid)
+        if len(members) < 2:
+            return None
+        decided = {v for m in members if (v := self.entry(*m).get("furniture"))}
+        return {"id": gid, "others": len(members) - 1, "decision": decided.pop() if len(decided) == 1 else None}
+
+    def accept_fields(self, doc: str, idx: int) -> dict | None:
+        """What "accept 02" saves for one picture: only the parts of its decision that are missing.
+
+        None = nothing to save. That includes a picture 02 marked furniture whose category is not
+        known: 02 records no category, so it is taken from the picture's group when the group has
+        one, and otherwise left for the reviewer.
+        """
+        p, e = self.pic(doc, idx), self.entry(doc, idx)
+        fields: dict = {}
+        furn = e.get("furniture")
+        if not furn:
+            if p["layer02"] == "furniture":
+                group = self.group_info(doc, idx)
+                if not group or group["decision"] not in FURNITURE_CATEGORIES:
+                    return None
+                furn = group["decision"]
+                fields.update(furniture=furn, furniture_source="group")
+            else:
+                furn = NOT_FURNITURE
+                fields.update(furniture=furn, furniture_source="single")
+        if furn == NOT_FURNITURE and not e.get("caption_verdict"):
+            fields["caption_verdict"] = "correct" if self.current_captions(doc, idx) else "intended"
+        return fields or None
+
+    def accept_page(self, doc: str, page: int) -> dict:
+        """Accepts 02 for every picture on the page that is not decided yet, as one undo step."""
+        updates = []
+        for idx in self.page_pics[doc].get(page, []):
+            fields = self.accept_fields(doc, idx)
+            if fields:
+                updates.append((idx, self.pic(doc, idx)["ref"], fields))
+        entries = {}
+        if updates:
+            n = len(updates)
+            label = f"accept 02 on p. {page} ({n} picture{'s' if n > 1 else ''})"
+            self._record([(doc, ref) for _, ref, _ in updates], label, (doc, updates[0][0]))
+            saved = self.store.update_each([(doc, ref, fields) for _, ref, fields in updates])
+            entries = {ref: entry for (_, ref, _), entry in zip(updates, saved)}
+        skipped = sum(1 for idx in self.page_pics[doc].get(page, []) if not self.is_decided(doc, idx))
+        return {"count": len(updates), "skipped": skipped, "entries": entries}
+
+    def doc_progress(self, doc: str) -> dict:
+        pages = self.page_pics[doc]
+        checked = sum(1 for idxs in pages.values() if all(self.is_decided(doc, i) for i in idxs))
+        return {"pic_pages": len(pages), "pages_checked": checked}
+
+    def page(self, doc: str, page: int) -> dict:
+        """Everything the by-document tab shows for one page."""
+        d = self.docs[doc]
+        if str(page) not in {str(k) for k in d["pages"]}:
+            raise KeyError(page)
+        pictures = []
+        for idx in self.page_pics[doc].get(page, []):
+            p, e = self.pic(doc, idx), self.entry(doc, idx)
+            furn = e.get("furniture")
+            captions = self.current_captions(doc, idx)
+            pictures.append(
+                {
+                    **{k: p[k] for k in ("idx", "ref", "page", "bbox", "img_w", "img_h", "area_frac", "layer02", "captions02")},
+                    "doc": doc,
+                    "entry": e,
+                    # layer and captions as they stand now: the saved decision, or 02's answer
+                    "layer": ("body" if furn == NOT_FURNITURE else "furniture") if furn else p["layer02"],
+                    "captions": captions,
+                    "has_caption": bool(captions),
+                    "decided": self.is_decided(doc, idx),
+                    "group": self.group_info(doc, idx),
+                    "accept": self.accept_fields(doc, idx),
+                }
+            )
+        text_by_ref = {t["ref"]: t for t in d["texts"]}
+        pic_idx = {p["ref"]: p["idx"] for p in d["pictures"]}
+        items = []
+        for o in d.get("order", []):
+            if o["page"] != page:
+                continue
+            item = {k: o[k] for k in ("ref", "label", "layer", "depth")}
+            item["text"] = o.get("text") or text_by_ref.get(o["ref"], {}).get("text", "")
+            if o["ref"] in pic_idx:
+                item["idx"] = pic_idx[o["ref"]]
+            items.append(item)
+        return {
+            "doc": doc,
+            "page": page,
+            "n_pages": len(d["pages"]),
+            "pictures": pictures,
+            "texts": [t for t in d["texts"] if t["page"] == page],
+            "items": items,
+            "checked": all(p["decided"] for p in pictures),
+            "progress": self.doc_progress(doc),
+        }
+
     # --- undo ------------------------------------------------------------------
 
     UNDO_LIMIT = 1000
@@ -173,7 +294,8 @@ class ReviewState:
         step = self.undo_stack.pop()
         self.store.restore(step["snapshot"])
         docs = sorted({doc for doc, _, _ in step["snapshot"]})
-        return {"label": step["label"], "focus": step["focus"], "docs": docs, "remaining": len(self.undo_stack)}
+        refs = [[doc, ref] for doc, ref, _ in step["snapshot"]]
+        return {"label": step["label"], "focus": step["focus"], "docs": docs, "refs": refs, "remaining": len(self.undo_stack)}
 
     # --- queues --------------------------------------------------------------
 
@@ -208,6 +330,7 @@ class ReviewState:
                 {
                     "doc": doc,
                     "pages": len(d["pages"]),
+                    **self.doc_progress(doc),
                     "pictures": n,
                     "furniture_decided": furn,
                     "figures": len(figs),
@@ -278,7 +401,12 @@ def make_handler(state: ReviewState):
                         return self._json(state.figure_queue())
                 if parts[:2] == ["api", "doc"] and len(parts) == 3:
                     doc = self._doc(parts[2])
-                    return self._json({**state.docs[doc], "annotations": state.store.doc(doc)})
+                    slim = {k: v for k, v in state.docs[doc].items() if k != "order"}
+                    return self._json({**slim, "annotations": state.store.doc(doc)})
+                if parts[:2] == ["api", "page"] and len(parts) == 4:
+                    doc = self._doc(parts[2])
+                    with state.lock:
+                        return self._json(state.page(doc, int(parts[3])))
             except (KeyError, ValueError):
                 return self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
             return self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
@@ -303,6 +431,11 @@ def make_handler(state: ReviewState):
                             raise KeyError(doc)
                         entry = state.ungroup(doc, int(body["idx"]))
                         return self._json({"ok": True, "entry": entry})
+                    if parts == ["api", "accept_page"]:
+                        doc = body["doc"]
+                        if doc not in state.docs:
+                            raise KeyError(doc)
+                        return self._json({"ok": True, **state.accept_page(doc, int(body["page"]))})
                     if parts == ["api", "undo"]:
                         return self._json({"ok": True, "undone": state.undo()})
             except (KeyError, ValueError, IndexError, json.JSONDecodeError) as e:

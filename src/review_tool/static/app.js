@@ -31,6 +31,8 @@ const S = {
   renderSeq: 0, // bumped on every detail render; stale async renders check it and bail
   shown: null, // the item whose detail is fully on screen (keys act on this one only)
   noteDraft: null, // {key, value}: note text typed but not saved yet, kept across redraws
+  // By document: the document and page being reviewed, and the server's answer for that page.
+  by: { doc: null, page: 1, pages: {}, data: null, loadSeq: 0, pdfFor: null, bodyFor: null },
 };
 
 // ---------- actions ----------
@@ -212,8 +214,15 @@ const TABS = {};
 function setTab(tab) {
   S.tab = tab;
   for (const b of document.querySelectorAll("#tabs button")) b.classList.toggle("active", b.dataset.tab === tab);
+  document.querySelector("main").classList.toggle("bydoc", tab === "bydoc");
+  $("bydoc-bar").hidden = tab !== "bydoc";
+  $("pic-controls").innerHTML = "";
   S.sel = 0;
   S.fixFor = null;
+  // The old tab's items are gone: no key may act on them while the new tab is loading.
+  S.list = [];
+  S.shown = null;
+  S.renderSeq++;
   TABS[tab].enter();
 }
 for (const b of document.querySelectorAll("#tabs button")) b.onclick = () => setTab(b.dataset.tab);
@@ -241,7 +250,7 @@ function refreshList(keepKey = null) {
     if (i >= 0) S.sel = i;
   }
   S.sel = Math.max(0, Math.min(S.sel, S.list.length - 1));
-  $("list-count").textContent = `${S.list.length} item${S.list.length === 1 ? "" : "s"}`;
+  $("list-count").textContent = tab.count ? tab.count(S.list.length) : `${S.list.length} item${S.list.length === 1 ? "" : "s"}`;
   const html = S.list.map((x, i) => `<div class="row${i === S.sel ? " sel" : ""}" data-i="${i}">${tab.row(x)}</div>`);
   $("list").innerHTML = html.join("");
   for (const r of $("list").querySelectorAll(".row")) r.onclick = () => select(+r.dataset.i);
@@ -263,6 +272,7 @@ function showSelected() {
   S.shown = null;
   const item = S.list[S.sel];
   if (!item) {
+    if (TABS[S.tab].empty) { TABS[S.tab].empty(); return; }
     $("detail-pane").innerHTML = `<p class="hint">Nothing here with these filters.</p>`;
     $("overlay").innerHTML = "";
     return;
@@ -579,6 +589,343 @@ TABS.fix = {
   },
 };
 
+// ---------- tab: by document ----------
+// One document, one page at a time: PDF page | pictures on the page | Docling items on the page.
+// 02 is the starting point: a picture with no saved decision is shown with 02's layer and captions.
+const BY_MEMORY = "review.bydoc"; // which document and page you were on, per browser
+function byRecall() {
+  try { return JSON.parse(localStorage.getItem(BY_MEMORY)) || {}; } catch { return {}; }
+}
+function byRemember() {
+  try { localStorage.setItem(BY_MEMORY, JSON.stringify({ doc: S.by.doc, pages: S.by.pages })); } catch { /* no storage: start at page 1 next time */ }
+}
+
+const isFigure = (p) => p.layer === "body"; // as it stands now: the saved decision, or 02's answer
+const needsFix = (p) => ["incorrect", "missing"].includes(p.entry.caption_verdict) && !p.entry.fixed;
+const isDone = (p) => p.decided && !needsFix(p);
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+function byDecision(p) {
+  const e = p.entry;
+  if (!e.furniture) return `<span class="badge">02 default: ${p.layer02 === "furniture" ? "furniture" : "figure"}</span>`;
+  if (e.furniture !== "none") return `<span class="badge done">${esc(FURN_LABEL[e.furniture])}</span>`;
+  if (!e.caption_verdict) return `<span class="badge warn">Figure · caption not checked</span>`;
+  return `<span class="badge ${e.fixed ? "done" : VERDICT_BADGE[e.caption_verdict]}">Figure · ${esc(e.caption_verdict)}${e.fixed ? " · fixed" : ""}</span>`;
+}
+
+const byGroup = (p) => (p.group ? `same as ${plural(p.group.others, "other")} in group ${esc(p.group.id)}` : "");
+
+TABS.bydoc = {
+  key: figKey,
+  count: (n) => (n ? `${plural(n, "picture")} on this page` : ""),
+
+  async enter() {
+    S.summary = await api("/api/summary");
+    $("filters").innerHTML = "";
+    if (!S.summary.docs.length) return;
+    if (!S.by.doc) {
+      const mem = byRecall();
+      S.by.pages = mem.pages || {};
+      S.by.doc = S.summary.docs.some((d) => d.doc === mem.doc) ? mem.doc : S.summary.docs[0].doc;
+    }
+    await this.show(S.by.doc, S.by.pages[S.by.doc] || 1);
+  },
+
+  // The loaded page, or null while the page you asked for is still loading.
+  current() {
+    const data = S.by.data;
+    return data && data.doc === S.by.doc && data.page === S.by.page ? data : null;
+  },
+
+  filter() {
+    const data = this.current();
+    return data ? data.pictures : [];
+  },
+
+  row(p) {
+    const group = byGroup(p);
+    return `<img loading="lazy" src="${thumb(p.doc, p.idx)}"><div class="meta"><div>#${p.idx} · 02: ${esc(p.layer02)}</div>
+      <div>${byDecision(p)}</div>${group ? `<div class="sub" title="${group}">${group}</div>` : ""}</div>`;
+  },
+
+  // Go to a page of a document. Until it has loaded, no key acts on the page that is still on screen.
+  show(doc, page, keepKey = null) {
+    const info = S.summary.docs.find((d) => d.doc === doc);
+    if (!info) return Promise.resolve();
+    S.by.doc = doc;
+    S.by.page = Math.min(info.pages, Math.max(1, Math.round(page) || 1));
+    S.by.pages[doc] = S.by.page;
+    byRemember();
+    S.shown = null;
+    S.renderSeq++;
+    S.fixFor = null;
+    S.by.pdfFor = null;
+    this.renderBar();
+    return this.reload(keepKey);
+  },
+
+  turn(delta) {
+    const info = S.summary && S.summary.docs.find((d) => d.doc === S.by.doc);
+    if (!info) return;
+    const next = Math.min(info.pages, Math.max(1, S.by.page + delta));
+    if (next !== S.by.page) this.show(S.by.doc, next).catch((err) => toast(err.message));
+  },
+
+  // Fetches the page again. keepKey keeps that picture selected; with advance, a picture that is
+  // now finished hands over to the next unfinished one on the page.
+  async reload(keepKey = null, advance = false) {
+    const { doc, page } = S.by;
+    const seq = ++S.by.loadSeq;
+    const [data] = await Promise.all([api(`/api/page/${enc(doc)}/${page}`), getDoc(doc)]);
+    if (seq !== S.by.loadSeq || S.tab !== "bydoc") return; // a newer load (or another tab) took over
+    const turned = !S.by.data || S.by.data.doc !== doc || S.by.data.page !== page;
+    S.by.data = data;
+    const pics = data.pictures;
+    let i = keepKey ? pics.findIndex((p) => figKey(p) === keepKey) : -1;
+    if (i >= 0 && advance && isDone(pics[i])) {
+      const next = pics.map((_, k) => (i + 1 + k) % pics.length).find((k) => !isDone(pics[k]));
+      if (next !== undefined) i = next;
+    }
+    if (i < 0) i = turned ? Math.max(0, pics.findIndex((p) => !isDone(p))) : S.sel;
+    S.sel = i;
+    this.renderBar();
+    refreshList();
+  },
+
+  renderBar() {
+    const docs = S.summary ? S.summary.docs : [];
+    const picker = $("by-doc");
+    if (document.activeElement !== picker) {
+      picker.innerHTML = docs.map((d) => {
+        const done = d.pages_checked === d.pic_pages;
+        return `<option value="${esc(d.doc)}"${d.doc === S.by.doc ? " selected" : ""}>${done ? "✓ " : ""}${esc(shortDoc(d.doc))} · ${d.pages_checked}/${d.pic_pages} pages</option>`;
+      }).join("");
+    }
+    const info = docs.find((d) => d.doc === S.by.doc);
+    const nPages = info ? info.pages : 1;
+    if (document.activeElement !== $("by-page")) $("by-page").value = S.by.page;
+    $("by-page").max = nPages;
+    $("by-pages").textContent = nPages;
+    $("by-prev").disabled = S.by.page <= 1;
+    $("by-next").disabled = S.by.page >= nPages;
+
+    const data = this.current();
+    const status = $("by-status");
+    const n = data ? data.pictures.length : 0;
+    const decided = data ? data.pictures.filter((p) => p.decided).length : 0;
+    status.className = `badge${!data || !n ? "" : data.checked ? " done" : " warn"}`;
+    status.textContent = !data ? "loading…" : !n ? "no pictures on this page" : data.checked ? "✓ page checked" : `${decided} of ${plural(n, "picture")} decided`;
+    $("by-accept").disabled = !data || !data.pictures.some((p) => p.accept);
+    const prog = data ? data.progress : info;
+    $("by-progress").textContent = prog ? `${prog.pages_checked} of ${plural(prog.pic_pages, "page")} with pictures checked` : "";
+  },
+
+  // The Docling items of this page, in reading order. The selected picture and the captions
+  // currently chosen for it are highlighted; furniture is greyed.
+  renderBody(p, captions) {
+    const data = this.current();
+    if (!data) return;
+    const pane = $("detail-pane");
+    const pageKey = `${data.doc}:${data.page}`;
+    const top = S.by.bodyFor === pageKey ? pane.scrollTop : 0;
+    const rows = data.items.map((it) => {
+      const isPic = it.idx != null;
+      const cls = ["item", it.layer === "furniture" ? "furn" : "", isPic ? "pick" : "", isPic && p && it.idx === p.idx ? "sel" : "", captions.includes(it.ref) ? "cap" : ""].filter(Boolean).join(" ");
+      return `<div class="${cls}" style="padding-left:${8 + it.depth * 16}px"${isPic ? ` data-idx="${it.idx}"` : ""} title="${esc(it.text)}">
+        <span class="lab">${esc(it.label)}</span>${it.layer === "furniture" ? '<span class="lab">furniture</span>' : ""}<span class="txt">${isPic ? `#${it.idx}` : esc(it.text)}</span></div>`;
+    });
+    pane.innerHTML = `<div id="body-head"><h2>Docling body · page ${data.page}</h2><div class="sub">${plural(data.items.length, "item")} in reading order · grey = furniture</div></div>
+      ${rows.join("") || `<p class="hint" style="padding:10px">Docling has no items on this page.</p>`}`;
+    for (const r of pane.querySelectorAll(".item.pick")) {
+      r.onclick = () => select(S.list.findIndex((x) => x.idx === +r.dataset.idx));
+    }
+    pane.scrollTop = top;
+    const selKey = p ? figKey(p) : null;
+    if (S.by.bodySel !== selKey || S.by.bodyFor !== pageKey) {
+      const row = pane.querySelector(".item.sel");
+      if (row) row.scrollIntoView({ block: "nearest" });
+    }
+    S.by.bodyFor = pageKey;
+    S.by.bodySel = selKey;
+  },
+
+  // A page with no pictures: nothing to decide, but the PDF and the Docling items are still shown.
+  empty() {
+    const data = this.current();
+    $("overlay").innerHTML = "";
+    if (!data) { $("pic-controls").innerHTML = ""; return; }
+    $("pic-controls").innerHTML = `<p class="hint">Docling extracted no pictures from this page.</p>`;
+    this.renderBody(null, []);
+    S.by.pdfFor = null;
+    showPdf(data.doc, data.page, () => []);
+  },
+
+  async detail(p, seq) {
+    const d = await getDoc(p.doc);
+    if (stale(seq) || !this.current() || p.doc !== S.by.doc || p.page !== S.by.page) return;
+    const key = figKey(p);
+    // The working caption selection belongs to one picture and starts from its current captions.
+    if (S.fixFor !== key) {
+      S.fixFor = key;
+      S.fixCaptions = [...p.captions];
+    }
+    const sel = S.fixCaptions;
+    const e = p.entry;
+    const changed = JSON.stringify(sel) !== JSON.stringify(p.captions);
+    const differs02 = JSON.stringify(sel) !== JSON.stringify(p.captions02);
+    const figure = isFigure(p);
+    const furnBtn = (f) => {
+      const is02 = !e.furniture && f.value === "none" && p.layer02 !== "furniture";
+      return `<button data-f="${f.value}" class="${e.furniture === f.value ? "active" : is02 ? "default" : ""}"${is02 ? ' title="02\'s answer, not saved yet"' : ""}><kbd>${f.key}</kbd>${f.label}</button>`;
+    };
+    const verdictBtn = (k, v, label) => `<button data-v="${v}" class="${e.caption_verdict === v ? "active" : ""}"><kbd>${k}</kbd>${label}</button>`;
+    const capBox = (r) => `<div class="caption-box"><button data-rm="${esc(r)}">✕</button>${esc(d.textByRef[r]?.text ?? r)}
+      <div class="sub">p. ${d.textByRef[r]?.page ?? "?"} · ${esc(d.textByRef[r]?.label ?? "")}</div></div>`;
+    const state = e.furniture
+      ? `Saved: <b>${esc(FURN_LABEL[e.furniture])}</b>${e.caption_verdict ? ` · caption <b>${esc(e.caption_verdict)}</b>${e.fixed ? " (fixed)" : ""}` : ""}`
+      : p.layer02 === "furniture"
+        ? `Not saved yet. 02 says <b>furniture</b> but gives no category: pick one (<kbd>1</kbd>–<kbd>4</kbd>)${p.group && p.group.decision && p.group.decision !== "none" ? `, or <kbd>a</kbd> to take the group's (${esc(FURN_LABEL[p.group.decision])})` : ""}.`
+        : `Not saved yet. Showing 02: <b>figure</b>, ${p.captions02.length ? "with this caption" : "no caption"}.`;
+    $("pic-controls").innerHTML = `
+      <div class="sub">#${p.idx} · ${esc(p.ref)} · ${p.img_w}×${p.img_h}px · ${(p.area_frac * 100).toFixed(1)}% of page</div>
+      <img class="big-thumb" src="${thumb(p.doc, p.idx)}">
+      <div>${state}</div>
+      <div class="actions">${FURNITURE.map(furnBtn).join("")}</div>
+      ${p.group ? `<div class="actions"><span class="hint">${byGroup(p)}${p.group.decision ? ` (group: ${esc(FURN_LABEL[p.group.decision])})` : ""}</span>
+        <button id="by-group"${e.furniture ? "" : " disabled"} title="Give every picture in the group this picture's furniture decision"><kbd>g</kbd>Apply to group</button></div>` : ""}
+      ${figure ? `
+        <div class="hint">Caption${changed ? " · <span class=\"warn-text\">changed, not saved</span>" : e.fixed ? " · fixed" : " · from 02"}. Click text boxes on the PDF to add or remove.</div>
+        ${sel.length ? sel.map(capBox).join("") : `<div class="caption-box none">No caption</div>`}
+        <div class="actions">${p.has_caption
+          ? verdictBtn("c", "correct", "Caption correct") + verdictBtn("x", "incorrect", "Caption incorrect")
+          : verdictBtn("i", "intended", "No caption is right") + verdictBtn("m", "missing", "Caption missing")}
+          <button id="by-save"${changed ? ' class="active"' : " disabled"}><kbd>⏎</kbd>Save caption</button>
+          ${differs02 ? `<button id="by-reset">Reset to 02</button>` : ""}</div>`
+        : `<div class="hint">Furniture: its caption is not reviewed. Press <kbd>0</kbd> if this is a real figure.</div>`}
+      ${noteBox(p, d)}`;
+    const pc = $("pic-controls");
+    for (const b of pc.querySelectorAll("button[data-f]")) b.onclick = () => this.furniture(b.dataset.f);
+    for (const b of pc.querySelectorAll("button[data-v]")) b.onclick = () => this.verdict(b.dataset.v);
+    for (const b of pc.querySelectorAll("button[data-rm]")) b.onclick = () => this.toggle(b.dataset.rm);
+    if ($("by-group")) $("by-group").onclick = () => this.group();
+    if ($("by-save")) $("by-save").onclick = () => this.saveCaption();
+    if ($("by-reset")) $("by-reset").onclick = () => { S.fixCaptions = [...p.captions02]; showSelected(); };
+    bindNote(p, d);
+    this.renderBody(p, sel);
+    S.shown = p;
+
+    // The PDF follows the selected picture. While it stays selected, a page you moved to with the
+    // toolbar ◀ ▶ (a caption on another page) is kept.
+    const same = S.by.pdfFor === key && V.doc === p.doc;
+    S.by.pdfFor = key;
+    V.doc = p.doc; V.itemPage = p.page; V.page = same ? V.page : p.page;
+    V.overlay = pictureOverlay(p.doc, p.idx, sel, { clickableTexts: true });
+    V.onTextClick = (ref) => this.toggle(ref);
+    renderPage(!same);
+  },
+
+  toggle(ref) {
+    const p = shownItem();
+    if (!p || S.fixFor !== figKey(p)) return;
+    if (!isFigure(p)) { toast("This is furniture. Press 0 first if it is a real figure."); return; }
+    const i = S.fixCaptions.indexOf(ref);
+    if (i >= 0) S.fixCaptions.splice(i, 1); else S.fixCaptions.push(ref);
+    showSelected();
+  },
+
+  // One decision on the picture on screen (ignored while it is loading or another save is running).
+  decide(p, fields) {
+    if (!p || shownItem() !== p) return false;
+    return decideAction(async () => {
+      const r = await api("/api/picture", { doc: p.doc, idx: p.idx, fields });
+      setEntry(p.doc, p.ref, r.entry);
+      await this.reload(figKey(p), true);
+      updateStats();
+    });
+  },
+
+  // Deciding here never touches the rest of the picture's group (that is what g is for).
+  furniture(value) {
+    const p = shownItem();
+    if (p) this.decide(p, { furniture: value, furniture_source: "single" });
+  },
+
+  // A caption decision on a picture whose "figure" is still only 02's answer saves that too.
+  asFigure: (p) => (p.entry.furniture ? {} : { furniture: "none", furniture_source: "single" }),
+
+  verdict(value) {
+    const p = shownItem();
+    if (!p) return;
+    if (!isFigure(p)) { toast("This is furniture. Press 0 first if it is a real figure."); return; }
+    if (!(p.has_caption ? ["correct", "incorrect"] : ["intended", "missing"]).includes(value)) {
+      toast(p.has_caption ? "This picture has a caption: c correct, x incorrect." : "This picture has no caption: i intended, m missing.");
+      return;
+    }
+    this.decide(p, { caption_verdict: value, ...this.asFigure(p) });
+  },
+
+  saveCaption() {
+    const p = shownItem();
+    if (!p || S.fixFor !== figKey(p)) return;
+    if (!isFigure(p)) { toast("This is furniture. Press 0 first if it is a real figure."); return; }
+    if (JSON.stringify(S.fixCaptions) === JSON.stringify(p.captions)) { toast("Caption not changed. Click text boxes on the PDF first."); return; }
+    const fields = { captions: [...S.fixCaptions], fixed: true, ...this.asFigure(p) };
+    // A fix means 02's caption was wrong (or missing), so the verdict says so.
+    if (!["incorrect", "missing"].includes(p.entry.caption_verdict)) fields.caption_verdict = p.captions02.length ? "incorrect" : "missing";
+    if (this.decide(p, fields)) S.fixFor = null;
+  },
+
+  accept() {
+    const data = this.current();
+    if (!data) return;
+    const keep = S.list[S.sel] ? figKey(S.list[S.sel]) : null;
+    decideAction(async () => {
+      const r = await api("/api/accept_page", { doc: data.doc, page: data.page });
+      for (const [ref, entry] of Object.entries(r.entries)) setEntry(data.doc, ref, entry);
+      const left = r.skipped ? ` ${plural(r.skipped, "picture")} still to decide (02 furniture has no category: 1–4).` : "";
+      toast(r.count ? `Accepted 02 for ${plural(r.count, "picture")}.${left}` : `Nothing to accept on this page.${left}`);
+      await this.reload(keep, true);
+      updateStats();
+    });
+  },
+
+  group() {
+    const p = shownItem();
+    if (!p) return;
+    if (!p.group) { toast("This picture is not in a group."); return; }
+    const value = p.entry.furniture;
+    if (!value) { toast("Decide this picture first (0–4), then press g."); return; }
+    decideAction(async () => {
+      await api("/api/group_decide", { group: p.group.id, furniture: value });
+      S.docs.clear(); // members can be in any document
+      toast(`${FURN_LABEL[value]}: applied to all ${p.group.others + 1} pictures in group ${p.group.id}`);
+      await this.reload(figKey(p), true);
+      updateStats();
+    });
+  },
+
+  key_(e) {
+    const f = FURNITURE.find((x) => x.key === e.key);
+    if (f) { this.furniture(f.value); return true; }
+    const v = { c: "correct", x: "incorrect", i: "intended", m: "missing" }[e.key];
+    if (v) { this.verdict(v); return true; }
+    switch (e.key) {
+      case "Enter": this.saveCaption(); return true;
+      case "a": this.accept(); return true;
+      case "g": this.group(); return true;
+      case "n": if ($("note")) $("note").focus(); return true;
+    }
+    return false;
+  },
+};
+
+$("by-doc").onchange = (e) => { e.target.blur(); TABS.bydoc.show(e.target.value, S.by.pages[e.target.value] || 1).catch((err) => toast(err.message)); };
+$("by-page").onchange = (e) => { e.target.blur(); TABS.bydoc.show(S.by.doc, +e.target.value).catch((err) => toast(err.message)); };
+$("by-page").onkeydown = (e) => { if (e.key === "Escape") { e.target.value = S.by.page; e.target.blur(); } };
+$("by-prev").onclick = () => TABS.bydoc.turn(-1);
+$("by-next").onclick = () => TABS.bydoc.turn(1);
+$("by-accept").onclick = () => TABS.bydoc.accept();
+
 // ---------- undo ----------
 let toastTimer;
 function toast(msg) {
@@ -614,7 +961,18 @@ async function undoOne() {
     const [doc, idx] = undone.focus;
     S.member = 0;
     S.fixFor = null;
-    if (S.tab === "furniture") {
+    if (S.tab === "bydoc") {
+      // Stay on this page if the undone change touched it (a group decision reaches many pages);
+      // otherwise go to where the change was.
+      const here = TABS.bydoc.current();
+      const hit = here && here.pictures.find((p) => undone.refs.some(([d, r]) => d === p.doc && r === p.ref));
+      if (hit) {
+        await TABS.bydoc.reload(figKey(hit));
+      } else {
+        const d = await getDoc(doc);
+        await TABS.bydoc.show(doc, d.pictures[idx].page, `${doc}#${idx}`);
+      }
+    } else if (S.tab === "furniture") {
       S.groups = await api("/api/groups");
       const g = S.groups.find((x) => x.members.some(([d, i]) => d === doc && i === idx));
       refreshList(g ? g.id : null);
@@ -637,8 +995,8 @@ document.addEventListener("keydown", (e) => {
   switch (e.key) {
     case "j": case "ArrowDown": select(S.sel + 1); break;
     case "k": case "ArrowUp": select(S.sel - 1); break;
-    case "[": gotoPage(-1); break;
-    case "]": gotoPage(1); break;
+    case "[": if (S.tab === "bydoc") TABS.bydoc.turn(-1); else gotoPage(-1); break;
+    case "]": if (S.tab === "bydoc") TABS.bydoc.turn(1); else gotoPage(1); break;
     case "b": $("pg-back").click(); break;
     case "=": case "+": $("zoom-in").click(); break;
     case "-": $("zoom-out").click(); break;
@@ -657,6 +1015,7 @@ async function updateStats() {
     for (const k of ["pictures", "furniture_decided", "figures", "captions_checked", "to_fix"]) a[k] = (a[k] || 0) + d[k];
     return a;
   }, {});
+  if (S.tab === "bydoc") TABS.bydoc.renderBar();
   $("stats").textContent = `furniture decided ${t.furniture_decided}/${t.pictures} · captions checked ${t.captions_checked}/${t.figures} figures · to fix ${t.to_fix}`;
 }
 

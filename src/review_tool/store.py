@@ -68,11 +68,16 @@ class AnnotationStore:
         return self.update_many([(doc, ref)], fields)[0]
 
     def update_many(self, keys: list[tuple[str, str]], fields: dict) -> list[dict]:
-        validate({k: v for k, v in fields.items() if v is not None})
+        return self.update_each([(doc, ref, fields) for doc, ref in keys])
+
+    def update_each(self, updates: list[tuple[str, str, dict]]) -> list[dict]:
+        """Like update, but each picture gets its own fields. Nothing is written if any of them is invalid."""
+        for _, _, fields in updates:
+            validate({k: v for k, v in fields.items() if v is not None})
         now = datetime.now().isoformat(timespec="seconds")
         out, touched = [], set()
         with self._lock:
-            for doc, ref in keys:
+            for doc, ref, fields in updates:
                 entry = self.docs.setdefault(doc, {}).setdefault(ref, {})
                 for k, v in fields.items():
                     if v is None:

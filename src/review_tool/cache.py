@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 TEXT_MAX_CHARS = 400
 
 
@@ -45,6 +45,46 @@ def dhash(img: Image.Image) -> int:
 
 def _ref_list(refs: list[dict]) -> list[str]:
     return [r["$ref"] for r in refs]
+
+
+ITEM_COLLECTIONS = ("texts", "pictures", "tables", "groups", "key_value_items", "form_items")
+
+
+def reading_order(doc: dict) -> list[dict]:
+    """Items in Docling reading order: body.children, then furniture.children, walked depth-first.
+
+    Groups (lists, key-value areas) are not listed themselves; their children are, one level
+    deeper. `layer` is the item's own content_layer: Docling keeps page headers/footers and
+    furniture pictures in the body tree and marks them with content_layer "furniture".
+    """
+    by_ref = {it["self_ref"]: it for name in ITEM_COLLECTIONS for it in doc.get(name, [])}
+    out: list[dict] = []
+    seen: set[str] = set()
+
+    def walk(node: dict, depth: int, tree: str) -> None:
+        for child in node.get("children", []):
+            ref = child["$ref"]
+            item = by_ref.get(ref)
+            if item is None or ref in seen:
+                continue
+            seen.add(ref)
+            if item.get("prov"):
+                entry = {
+                    "ref": ref,
+                    "label": item.get("label", ""),
+                    "layer": "furniture" if tree == "furniture" else item.get("content_layer", "body"),
+                    "depth": depth,
+                    "page": item["prov"][0]["page_no"],
+                }
+                data = item.get("data")
+                if isinstance(data, dict) and "num_rows" in data:
+                    entry["text"] = f"{data['num_rows']} rows × {data.get('num_cols', '?')} columns"
+                out.append(entry)
+            walk(item, depth + 1, tree)
+
+    walk(doc.get("body", {}), 0, "body")
+    walk(doc.get("furniture", {}), 0, "furniture")
+    return out
 
 
 def build_doc(data_dir: Path, stem: str, thumbs_dir: Path) -> dict:
@@ -100,7 +140,14 @@ def build_doc(data_dir: Path, stem: str, thumbs_dir: Path) -> dict:
             }
         )
 
-    return {"version": CACHE_VERSION, "doc": stem, "pages": pages, "pictures": pictures, "texts": texts}
+    return {
+        "version": CACHE_VERSION,
+        "doc": stem,
+        "pages": pages,
+        "pictures": pictures,
+        "texts": texts,
+        "order": reading_order(post),
+    }
 
 
 def build_cache(data_dir: Path, cache_dir: Path, log=print) -> None:
