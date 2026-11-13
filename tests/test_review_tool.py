@@ -451,3 +451,37 @@ def test_page_and_accept_routes(page_dir):
     finally:
         server.shutdown()
         server.server_close()
+
+
+# ---------- typed captions ----------
+
+
+def test_typed_caption_is_validated_and_exported_as_a_new_caption_item(tmp_path):
+    store = AnnotationStore(tmp_path)
+    with pytest.raises(ValueError):
+        store.update("doc", "#/pictures/0", {"caption_text": ["not", "a", "string"]})
+
+    doc = make_doc([picture(0, 1, "", "body", ["#/texts/0"])], [text(0, 1, "Figure 12-4 Results")])
+    apply_decisions(
+        doc, {"#/pictures/0": {"furniture": "none", "fixed": True, "captions": ["#/texts/0"], "caption_text": "Gold"}}
+    )
+    pic = doc["pictures"][0]
+    assert pic["captions"] == [{"$ref": "#/texts/0"}, {"$ref": "#/texts/1"}]
+    new = doc["texts"][1]
+    assert (new["self_ref"], new["label"], new["text"], new["prov"]) == ("#/texts/1", "caption", "Gold", [])
+    assert new["parent"] == {"$ref": "#/pictures/0"} and {"$ref": "#/texts/1"} in pic["children"]
+
+
+def test_typed_caption_counts_as_a_caption_and_shows_in_the_diff(data_dir):
+    state = ReviewState(data_dir, max_distance=5, log=lambda *_: None)
+    state.update_picture("doc_a", 1, {"furniture": "none", "furniture_source": "single"})
+    state.update_picture(
+        "doc_a", 1, {"caption_verdict": "missing", "captions": [], "caption_text": "Figure 9 Typed", "fixed": True}
+    )
+    assert state.has_caption("doc_a", 1)
+    assert state.figure_queue()[0]["has_caption"] is True
+    assert 'typed "Figure 9 Typed"' in write_diff(data_dir, log=lambda *_: None).read_text()
+
+    # Undo takes the typed caption back out.
+    state.undo()
+    assert "caption_text" not in state.entry("doc_a", 1)

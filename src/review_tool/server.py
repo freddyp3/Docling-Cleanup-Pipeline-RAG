@@ -78,6 +78,11 @@ class ReviewState:
         e = self.entry(doc, idx)
         return e["captions"] if e.get("fixed") else self.pic(doc, idx)["captions02"]
 
+    def has_caption(self, doc: str, idx: int) -> bool:
+        """A linked Docling caption or a typed one."""
+        e = self.entry(doc, idx)
+        return bool(self.current_captions(doc, idx)) or bool(e.get("fixed") and e.get("caption_text"))
+
     # --- groups --------------------------------------------------------------
 
     def groups(self) -> list[dict]:
@@ -258,7 +263,7 @@ class ReviewState:
                     # layer and captions as they stand now: the saved decision, or 02's answer
                     "layer": ("body" if furn == NOT_FURNITURE else "furniture") if furn else p["layer02"],
                     "captions": captions,
-                    "has_caption": bool(captions),
+                    "has_caption": self.has_caption(doc, idx),
                     "decided": self.is_decided(doc, idx),
                     "group": self.group_info(doc, idx),
                     "accept": self.accept_fields(doc, idx),
@@ -319,7 +324,7 @@ class ReviewState:
                         "doc": doc,
                         "idx": p["idx"],
                         "page": p["page"],
-                        "has_caption": bool(self.current_captions(doc, p["idx"])),
+                        "has_caption": self.has_caption(doc, p["idx"]),
                         "verdict": e.get("caption_verdict"),
                         "fixed": bool(e.get("fixed")),
                         "added_by_02": bool(p["captions02"]) and not p["captions01"],

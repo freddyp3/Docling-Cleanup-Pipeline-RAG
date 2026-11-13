@@ -28,6 +28,7 @@ const S = {
   member: 0, // selected member within a group
   fixCaptions: null, // working caption selection in the fix tab...
   fixFor: null, // ...and the item (key) it belongs to
+  fixText: "", // typed caption being edited for the same item
   renderSeq: 0, // bumped on every detail render; stale async renders check it and bail
   shown: null, // the item whose detail is fully on screen (keys act on this one only)
   noteDraft: null, // {key, value}: note text typed but not saved yet, kept across redraws
@@ -383,6 +384,26 @@ TABS.furniture = {
   },
 };
 
+// ---------- typed caption ----------
+// For caption text you can't click: Docling has no text item for it (dropped, merged with other
+// text, or garbled by OCR). Saved as caption_text next to the clicked captions.
+const savedText = (e) => (e.fixed && e.caption_text) || "";
+
+function typedCaptionBox() {
+  return `<label class="hint">Typed caption (only for text you can't click: not extracted, merged or garbled)
+    <input id="typed-cap" type="text" value="${esc(S.fixText)}" placeholder="e.g. Figure 7-10 Photo 7. …"></label>`;
+}
+
+// onChange runs on every keystroke (to update the save button); Enter saves, Escape leaves the box.
+function bindTypedCaption(onChange, onSave) {
+  const el = $("typed-cap");
+  el.oninput = () => { S.fixText = el.value; onChange(); };
+  el.onkeydown = (e) => {
+    if (e.key === "Enter") { e.preventDefault(); el.blur(); onSave(); }
+    if (e.key === "Escape") el.blur();
+  };
+}
+
 // ---------- tab: figures & captions ----------
 async function captionTexts(doc, refs) {
   const d = await getDoc(doc);
@@ -481,16 +502,16 @@ TABS.figures = {
   async detail(f, seq) {
     const d = await getDoc(f.doc);
     const caps = figureCaptions(d, f.idx);
-    const texts = await captionTexts(f.doc, caps);
+    const e = d.annotations[d.pictures[f.idx].ref] || {};
+    const texts = [...(await captionTexts(f.doc, caps)), ...(savedText(e) ? [`${savedText(e)} (typed)`] : [])];
     const header = await figureHeader(f, d);
     if (stale(seq)) return; // you moved on while this was loading
-    const e = d.annotations[d.pictures[f.idx].ref] || {};
     const btn = (k, v, label) => `<button data-v="${v}" class="${e.caption_verdict === v ? "active" : ""}"><kbd>${k}</kbd>${label}</button>`;
     $("detail-pane").innerHTML = `${header}
-      ${caps.length
+      ${texts.length
         ? texts.map((t) => `<div class="caption-box">${esc(t)}</div>`).join("")
         : `<div class="caption-box none">No caption assigned</div>`}
-      <div class="actions">${caps.length
+      <div class="actions">${f.has_caption
         ? btn("c", "correct", "Caption correct") + btn("x", "incorrect", "Caption incorrect")
         : btn("i", "intended", "No caption is right") + btn("m", "missing", "Caption missing")}</div>
       <div class="actions"><span class="hint">Actually furniture:</span>${FURNITURE.slice(0, 4).map((x) => `<button data-f="${x.value}"><kbd>${x.key}</kbd>${x.label}</button>`).join("")}</div>
@@ -545,6 +566,7 @@ TABS.fix = {
     if (S.fixFor !== figKey(f)) {
       S.fixFor = figKey(f);
       S.fixCaptions = [...figureCaptions(d, f.idx)];
+      S.fixText = savedText(d.annotations[pic.ref] || {});
     }
     const sel = S.fixCaptions;
     $("detail-pane").innerHTML = `${header}
@@ -552,6 +574,7 @@ TABS.fix = {
       ${orig.length ? orig.map((t) => `<div class="caption-box none">${esc(t)}</div>`).join("") : `<div class="caption-box none">none</div>`}
       <div class="hint" style="margin-top:8px">New caption (click text boxes on the PDF to add or remove; use ◀ ▶ for other pages):</div>
       ${sel.length ? sel.map((r) => `<div class="caption-box"><button data-rm="${esc(r)}">✕</button>${esc(d.textByRef[r]?.text ?? r)}<div class="sub">p. ${d.textByRef[r]?.page ?? "?"} · ${esc(d.textByRef[r]?.label ?? "")}</div></div>`).join("") : `<div class="caption-box none">none selected</div>`}
+      ${typedCaptionBox()}
       <div class="actions">
         <button id="fix-save" class="active"><kbd>⏎</kbd>Save fix</button>
         <button id="fix-reset">Reset to 02</button>
@@ -561,9 +584,10 @@ TABS.fix = {
       ${noteBox(f, d)}`;
     for (const b of $("detail-pane").querySelectorAll("button[data-rm]")) b.onclick = () => this.toggle(b.dataset.rm);
     $("fix-save").onclick = () => this.save();
-    $("fix-reset").onclick = () => { S.fixCaptions = [...pic.captions02]; showSelected(); };
+    $("fix-reset").onclick = () => { S.fixCaptions = [...pic.captions02]; S.fixText = ""; showSelected(); };
+    bindTypedCaption(() => {}, () => this.save());
     const fi = $("fix-intended");
-    if (fi) fi.onclick = () => { if (decideFigure(f, { caption_verdict: "intended", captions: null, fixed: null }, this)) S.fixFor = null; };
+    if (fi) fi.onclick = () => { if (decideFigure(f, { caption_verdict: "intended", captions: null, caption_text: null, fixed: null }, this)) S.fixFor = null; };
     const fc = $("fix-correct");
     if (fc) fc.onclick = () => this.markCorrect();
     bindNote(f, d);
@@ -585,13 +609,14 @@ TABS.fix = {
     const f = shownItem();
     if (!f || S.fixFor !== figKey(f)) return;
     // Next time this picture is shown it starts from what was saved.
-    if (decideFigure(f, { captions: [...S.fixCaptions], fixed: true }, this)) S.fixFor = null;
+    const fields = { captions: [...S.fixCaptions], caption_text: S.fixText.trim() || null, fixed: true };
+    if (decideFigure(f, fields, this)) S.fixFor = null;
   },
   // The 02 caption was right after all: verdict back to correct, any saved fix dropped.
   markCorrect() {
     const f = shownItem();
     if (!f || f.verdict !== "incorrect") return;
-    if (decideFigure(f, { caption_verdict: "correct", captions: null, fixed: null }, this)) S.fixFor = null;
+    if (decideFigure(f, { caption_verdict: "correct", captions: null, caption_text: null, fixed: null }, this)) S.fixFor = null;
   },
   key_(e) {
     if (e.key === "Enter") { this.save(); return true; }
@@ -787,10 +812,11 @@ TABS.bydoc = {
     if (S.fixFor !== key) {
       S.fixFor = key;
       S.fixCaptions = [...p.captions];
+      S.fixText = savedText(p.entry);
     }
     const sel = S.fixCaptions;
     const e = p.entry;
-    const changed = JSON.stringify(sel) !== JSON.stringify(p.captions);
+    const changed = this.captionChanged(p);
     const differs02 = JSON.stringify(sel) !== JSON.stringify(p.captions02);
     const figure = isFigure(p);
     const furnBtn = (f) => {
@@ -815,6 +841,7 @@ TABS.bydoc = {
       ${figure ? `
         <div class="hint">Caption${changed ? " · <span class=\"warn-text\">changed, not saved</span>" : e.fixed ? " · fixed" : " · from 02"}. Click text boxes on the PDF to add or remove.</div>
         ${sel.length ? sel.map(capBox).join("") : `<div class="caption-box none">No caption</div>`}
+        ${typedCaptionBox()}
         <div class="actions">${p.has_caption
           ? verdictBtn("c", "correct", "Caption correct") + verdictBtn("x", "incorrect", "Caption incorrect")
           : verdictBtn("i", "intended", "No caption is right") + verdictBtn("m", "missing", "Caption missing")}
@@ -828,7 +855,13 @@ TABS.bydoc = {
     for (const b of pc.querySelectorAll("button[data-rm]")) b.onclick = () => this.toggle(b.dataset.rm);
     if ($("by-group")) $("by-group").onclick = () => this.group();
     if ($("by-save")) $("by-save").onclick = () => this.saveCaption();
-    if ($("by-reset")) $("by-reset").onclick = () => { S.fixCaptions = [...p.captions02]; showSelected(); };
+    if ($("by-reset")) $("by-reset").onclick = () => { S.fixCaptions = [...p.captions02]; S.fixText = ""; showSelected(); };
+    if ($("typed-cap")) {
+      bindTypedCaption(() => {
+        const b = $("by-save"), on = this.captionChanged(p);
+        b.disabled = !on; b.classList.toggle("active", on);
+      }, () => this.saveCaption());
+    }
     bindNote(p, d);
     this.renderBody(p, sel);
     S.shown = p;
@@ -883,12 +916,16 @@ TABS.bydoc = {
     this.decide(p, { caption_verdict: value, ...this.asFigure(p) });
   },
 
+  captionChanged(p) {
+    return JSON.stringify(S.fixCaptions) !== JSON.stringify(p.captions) || S.fixText.trim() !== savedText(p.entry);
+  },
+
   saveCaption() {
     const p = shownItem();
     if (!p || S.fixFor !== figKey(p)) return;
     if (!isFigure(p)) { toast("This is furniture. Press 0 first if it is a real figure."); return; }
-    if (JSON.stringify(S.fixCaptions) === JSON.stringify(p.captions)) { toast("Caption not changed. Click text boxes on the PDF first."); return; }
-    const fields = { captions: [...S.fixCaptions], fixed: true, ...this.asFigure(p) };
+    if (!this.captionChanged(p)) { toast("Caption not changed. Click text boxes on the PDF or type a caption first."); return; }
+    const fields = { captions: [...S.fixCaptions], caption_text: S.fixText.trim() || null, fixed: true, ...this.asFigure(p) };
     // A fix means 02's caption was wrong (or missing), so the verdict says so.
     if (!["incorrect", "missing"].includes(p.entry.caption_verdict)) fields.caption_verdict = p.captions02.length ? "incorrect" : "missing";
     if (this.decide(p, fields)) S.fixFor = null;

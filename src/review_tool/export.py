@@ -28,7 +28,8 @@ def apply_decisions(doc: dict, decisions: dict[str, dict]) -> dict:
 
     - furniture category -> content_layer "furniture" + a classification annotation
     - "none"             -> content_layer "body"
-    - saved caption fix  -> captions replaced
+    - saved caption fix  -> captions replaced; a typed caption (caption_text) becomes a new
+                            caption text item, without provenance, appended to them
     Pictures without a decision keep their 02 values.
     """
     for pic in doc["pictures"]:
@@ -51,7 +52,30 @@ def apply_decisions(doc: dict, decisions: dict[str, dict]) -> dict:
         pic["annotations"] = anns
         if e.get("fixed"):
             pic["captions"] = [{"$ref": r} for r in e.get("captions", [])]
+            if e.get("caption_text"):
+                ref = add_typed_caption(doc, pic, e["caption_text"])
+                pic["captions"].append({"$ref": ref})
     return doc
+
+
+def add_typed_caption(doc: dict, pic: dict, text: str) -> str:
+    """Adds a typed caption as a new caption TextItem under the picture and returns its ref.
+    It has no provenance: the text is not a region Docling found on the page."""
+    ref = f"#/texts/{len(doc['texts'])}"
+    doc["texts"].append(
+        {
+            "self_ref": ref,
+            "parent": {"$ref": pic["self_ref"]},
+            "children": [],
+            "content_layer": "body",
+            "label": "caption",
+            "prov": [],
+            "orig": text,
+            "text": text,
+        }
+    )
+    pic.setdefault("children", []).append({"$ref": ref})
+    return ref
 
 
 def export_docling(data_dir: Path, include_unreviewed: bool = False, log=print) -> int:
@@ -75,10 +99,11 @@ def _text_by_ref(doc: dict) -> dict[str, dict]:
     return {t["self_ref"]: t for t in doc["texts"]}
 
 
-def _caption_str(texts: dict[str, dict], refs: list[str]) -> str:
-    if not refs:
-        return "(none)"
-    return " | ".join(f'"{texts[r]["text"][:120]}"' if r in texts else r for r in refs)
+def _caption_str(texts: dict[str, dict], refs: list[str], typed: str = "") -> str:
+    parts = [f'"{texts[r]["text"][:120]}"' if r in texts else r for r in refs]
+    if typed:
+        parts.append(f'typed "{typed[:120]}"')
+    return " | ".join(parts) or "(none)"
 
 
 def _cell(s: str) -> str:
@@ -125,8 +150,9 @@ def write_diff(data_dir: Path, log=print) -> Path:
             if e.get("fixed"):
                 old = [c["$ref"] for c in pic["captions"]]
                 new = e.get("captions", [])
-                if old != new:
-                    change = f"caption {_cell(_caption_str(texts, old))} → {_cell(_caption_str(texts, new))}"
+                typed = e.get("caption_text", "")
+                if old != new or typed:
+                    change = f"caption {_cell(_caption_str(texts, old))} → {_cell(_caption_str(texts, new, typed))}"
                     rows.append(f"| {page} | `{pic['self_ref']}` | {change} | {note} |")
                     totals["caption_changed"] += 1
             elif verdict in ("incorrect", "missing"):

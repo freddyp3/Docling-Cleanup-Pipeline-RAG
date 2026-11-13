@@ -69,6 +69,7 @@ main > section { min-height: 0; overflow: hidden; border-right: 1px solid var(--
 .caption-box.none { border-left-color: var(--warn); color: var(--muted); }
 .caption-box button { float: right; padding: 0 5px; }
 textarea { width: 100%; min-height: 50px; }
+#typed-cap { width: 100%; display: block; margin-top: 2px; }
 .warn-text { color: var(--warn); }
 .hint { color: var(--muted); font-size: 12px; }
 
