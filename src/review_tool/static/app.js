@@ -21,7 +21,7 @@ const S = {
   filters: {
     furniture: { status: "undecided", layer: "any" },
     figures: { status: "unreviewed", doc: "" },
-    fix: { status: "unfixed", doc: "" },
+    fix: { status: "unfixed", verdict: "any", doc: "" },
   },
   list: [],
   sel: 0,
@@ -521,6 +521,7 @@ TABS.fix = {
     S.figures = await api("/api/figures");
     renderFilters([
       { key: "status", label: "Status", options: [["unfixed", "To fix"], ["fixed", "Fixed"], ["all", "All"]] },
+      { key: "verdict", label: "Verdict", options: [["any", "Incorrect + missing"], ["incorrect", "Incorrect"], ["missing", "Missing"]] },
       { key: "doc", label: "Document", options: docOptions() },
     ]);
     refreshList();
@@ -529,6 +530,7 @@ TABS.fix = {
     const f = S.filters.fix;
     return S.figures.filter((x) =>
       (x.verdict === "incorrect" || x.verdict === "missing") &&
+      (f.verdict === "any" || x.verdict === f.verdict) &&
       (!f.doc || x.doc === f.doc) &&
       (f.status === "all" || (f.status === "fixed") === x.fixed));
   },
@@ -554,6 +556,7 @@ TABS.fix = {
         <button id="fix-save" class="active"><kbd>⏎</kbd>Save fix</button>
         <button id="fix-reset">Reset to 02</button>
         ${f.verdict === "missing" ? `<button id="fix-intended">Actually intended (no caption)</button>` : ""}
+        ${f.verdict === "incorrect" ? `<button id="fix-correct"><kbd>c</kbd>Actually correct (keep 02)</button>` : ""}
       </div>
       ${noteBox(f, d)}`;
     for (const b of $("detail-pane").querySelectorAll("button[data-rm]")) b.onclick = () => this.toggle(b.dataset.rm);
@@ -561,6 +564,8 @@ TABS.fix = {
     $("fix-reset").onclick = () => { S.fixCaptions = [...pic.captions02]; showSelected(); };
     const fi = $("fix-intended");
     if (fi) fi.onclick = () => { if (decideFigure(f, { caption_verdict: "intended", captions: null, fixed: null }, this)) S.fixFor = null; };
+    const fc = $("fix-correct");
+    if (fc) fc.onclick = () => this.markCorrect();
     bindNote(f, d);
     S.shown = f;
     const keepPage = V.doc === f.doc && V.itemPage === f.page ? V.page : f.page;
@@ -582,8 +587,15 @@ TABS.fix = {
     // Next time this picture is shown it starts from what was saved.
     if (decideFigure(f, { captions: [...S.fixCaptions], fixed: true }, this)) S.fixFor = null;
   },
+  // The 02 caption was right after all: verdict back to correct, any saved fix dropped.
+  markCorrect() {
+    const f = shownItem();
+    if (!f || f.verdict !== "incorrect") return;
+    if (decideFigure(f, { caption_verdict: "correct", captions: null, fixed: null }, this)) S.fixFor = null;
+  },
   key_(e) {
     if (e.key === "Enter") { this.save(); return true; }
+    if (e.key === "c" && shownItem()?.verdict === "incorrect") { this.markCorrect(); return true; }
     if (e.key === "n") { $("note").focus(); return true; }
     return false;
   },
