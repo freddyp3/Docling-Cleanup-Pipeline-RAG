@@ -398,6 +398,13 @@ def test_accept_fills_only_what_is_missing_and_takes_the_category_from_the_group
     summary = next(d for d in state.summary()["docs"] if d["doc"] == "doc_a")
     assert (summary["pic_pages"], summary["pages_checked"]) == (2, 1)
 
+    # "Next" skips checked pages: from page 1 the only undecided picture left is... none on page 2.
+    assert state.page("doc_a", 1)["next_undecided"] is None
+    state.undo()
+    assert state.page("doc_a", 1)["next_undecided"] == 2
+    assert state.page("doc_a", 2)["next_undecided"] is None
+    state.accept_page("doc_a", 2)
+
     # Nothing left to accept: no change and no extra undo step.
     assert state.accept_page("doc_a", 2)["count"] == 0
     assert len(state.undo_stack) == steps + 1

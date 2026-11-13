@@ -233,6 +233,13 @@ class ReviewState:
         checked = sum(1 for idxs in pages.values() if all(self.is_decided(doc, i) for i in idxs))
         return {"pic_pages": len(pages), "pages_checked": checked}
 
+    def next_undecided(self, doc: str, page: int) -> int | None:
+        """The first later page that has a picture without a decision (None if there is none)."""
+        for pg in sorted(self.page_pics[doc]):
+            if pg > page and not all(self.is_decided(doc, i) for i in self.page_pics[doc][pg]):
+                return pg
+        return None
+
     def page(self, doc: str, page: int) -> dict:
         """Everything the by-document tab shows for one page."""
         d = self.docs[doc]
@@ -276,6 +283,7 @@ class ReviewState:
             "texts": [t for t in d["texts"] if t["page"] == page],
             "items": items,
             "checked": all(p["decided"] for p in pictures),
+            "next_undecided": self.next_undecided(doc, page),
             "progress": self.doc_progress(doc),
         }
 

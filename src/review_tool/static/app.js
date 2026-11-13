@@ -664,10 +664,17 @@ TABS.bydoc = {
     return this.reload(keepKey);
   },
 
+  // Back goes one page. Next skips to the next page that still has an undecided picture.
   turn(delta) {
     const info = S.summary && S.summary.docs.find((d) => d.doc === S.by.doc);
     if (!info) return;
-    const next = Math.min(info.pages, Math.max(1, S.by.page + delta));
+    let next = Math.min(info.pages, Math.max(1, S.by.page + delta));
+    if (delta > 0) {
+      const data = this.current();
+      if (!data) return; // still loading: the next press decides from the page you see
+      if (data.next_undecided == null) { toast("No undecided pictures after this page."); return; }
+      next = data.next_undecided;
+    }
     if (next !== S.by.page) this.show(S.by.doc, next).catch((err) => toast(err.message));
   },
 
@@ -707,9 +714,9 @@ TABS.bydoc = {
     $("by-page").max = nPages;
     $("by-pages").textContent = nPages;
     $("by-prev").disabled = S.by.page <= 1;
-    $("by-next").disabled = S.by.page >= nPages;
 
     const data = this.current();
+    $("by-next").disabled = !!data && data.next_undecided == null;
     const status = $("by-status");
     const n = data ? data.pictures.length : 0;
     const decided = data ? data.pictures.filter((p) => p.decided).length : 0;
