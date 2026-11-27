@@ -16,12 +16,14 @@ const S = {
   tab: "furniture",
   groups: [],
   figures: [],
+  checks: [], // checklists from 03_manual_refined/checks/
   docs: new Map(), // stem -> doc JSON (with annotations)
   summary: null,
   filters: {
     furniture: { status: "undecided", layer: "any" },
     figures: { status: "unreviewed", doc: "" },
     fix: { status: "unfixed", verdict: "any", doc: "" },
+    checks: { list: "", status: "unchecked" },
   },
   list: [],
   sel: 0,
@@ -626,6 +628,94 @@ TABS.fix = {
   },
 };
 
+// ---------- tab: checks ----------
+// Lists of pictures to double-check (03_manual_refined/checks/*.json, made by scripts/make_checklists.py).
+// y confirms the label; 1-4 / 0 change it. Either way the picture is marked checked.
+TABS.checks = {
+  key: (c) => `${c.doc}#${c.idx}`,
+  async enter() {
+    S.summary = S.summary || (await api("/api/summary"));
+    S.checks = await api("/api/checks");
+    const f = S.filters.checks;
+    if (!S.checks.some((l) => l.id === f.list)) f.list = S.checks[0]?.id ?? "";
+    renderFilters([
+      { key: "list", label: "List", options: S.checks.map((l) => [l.id, `${l.title} (${l.items.length})`]) },
+      { key: "status", label: "Status", options: [["unchecked", "Unchecked"], ["checked", "Checked"], ["all", "All"]] },
+    ]);
+    refreshList();
+  },
+  current: () => S.checks.find((l) => l.id === S.filters.checks.list),
+  filter() {
+    const l = this.current();
+    const st = S.filters.checks.status;
+    return l ? l.items.filter((c) => st === "all" || (st === "checked") === c.checked) : [];
+  },
+  count(n) {
+    const l = this.current();
+    if (!l) return "No lists yet";
+    const done = l.items.filter((c) => c.checked).length;
+    return `${n} shown · ${done}/${l.items.length} checked${l.missing ? ` · ${l.missing} not found in the data` : ""}`;
+  },
+  empty() {
+    const l = this.current();
+    $("detail-pane").innerHTML = l
+      ? `<h2>${esc(l.title)}</h2><p>${esc(l.description)}</p><p class="hint">Nothing here with these filters.</p>`
+      : `<p class="hint">No checklists. Make them with <code>python scripts/make_checklists.py</code>; they go in <code>03_manual_refined/checks/</code>.</p>`;
+    $("overlay").innerHTML = "";
+  },
+  row(c) {
+    const lab = c.furniture ? FURN_LABEL[c.furniture] : "undecided";
+    const done = c.checked ? ` <span class="badge done">checked</span>` : "";
+    return `<img loading="lazy" src="${thumb(c.doc, c.idx)}"><div class="meta"><div>${esc(shortDoc(c.doc))}</div>
+      <div class="sub">p. ${c.page} · ${c.kind ? `${esc(c.kind)} · ` : ""}label: ${esc(lab)}${done}</div></div>`;
+  },
+  async detail(c, seq) {
+    const d = await getDoc(c.doc);
+    const pic = d.pictures[c.idx];
+    const l = this.current();
+    if (stale(seq)) return; // you moved on while this was loading
+    $("detail-pane").innerHTML = `<div class="sub">${esc(l.title)}</div>
+      <h2>${esc(shortDoc(c.doc))} · p. ${c.page}</h2>
+      <div class="sub">${esc(pic.ref)} · ${pic.img_w}×${pic.img_h}px · ${(pic.area_frac * 100).toFixed(1)}% of page${c.checked ? ' · <span class="badge done">checked</span>' : ""}</div>
+      <img class="big-thumb" src="${thumb(c.doc, c.idx)}">
+      ${c.kind ? `<div class="hint" style="margin-top:8px">${esc(c.kind)}</div>` : ""}
+      <div class="caption-box">${esc(c.why || "")}</div>
+      <div class="hint">Your label: <b>${esc(c.furniture ? FURN_LABEL[c.furniture] : "undecided")}</b></div>
+      <div class="actions"><button id="chk-ok" class="active"><kbd>y</kbd>Label is right</button></div>
+      <div class="actions"><span class="hint">Change label:</span>${FURNITURE.map((x) => `<button data-f="${x.value}" class="${c.furniture === x.value ? "default" : ""}"><kbd>${x.key}</kbd>${x.label}</button>`).join("")}</div>
+      ${noteBox(c, d)}`;
+    $("chk-ok").onclick = () => this.decide(c, null);
+    for (const b of $("detail-pane").querySelectorAll("button[data-f]")) b.onclick = () => this.decide(c, b.dataset.f);
+    bindNote(c, d);
+    S.shown = c;
+    showPdf(c.doc, c.page, pictureOverlay(c.doc, c.idx, figureCaptions(d, c.idx)));
+  },
+  // value null = keep the label. A new label pulls the picture out of its group, as in the other tabs.
+  decide(c, value) {
+    if (!c || shownItem() !== c) return false;
+    const fields = value && value !== c.furniture
+      ? { furniture: value, furniture_source: "single", ungrouped: true, label_checked: true }
+      : { label_checked: true };
+    const pos = S.sel;
+    return decideAction(async () => {
+      const d = await getDoc(c.doc);
+      const r = await api("/api/picture", { doc: c.doc, idx: c.idx, fields });
+      setEntry(c.doc, d.pictures[c.idx].ref, r.entry);
+      S.checks = await api("/api/checks");
+      advance(this, c, pos);
+    });
+  },
+  key_(e) {
+    const c = shownItem();
+    if (!c) return false;
+    if (e.key === "y") { this.decide(c, null); return true; }
+    const fu = FURNITURE.find((x) => x.key === e.key);
+    if (fu) { this.decide(c, fu.value); return true; }
+    if (e.key === "n") { $("note").focus(); return true; }
+    return false;
+  },
+};
+
 // ---------- tab: by document ----------
 // One document, one page at a time: PDF page | pictures on the page | Docling items on the page.
 // 02 is the starting point: a picture with no saved decision is shown with 02's layer and captions.
@@ -1032,6 +1122,9 @@ async function undoOne() {
       S.groups = await api("/api/groups");
       const g = S.groups.find((x) => x.members.some(([d, i]) => d === doc && i === idx));
       refreshList(g ? g.id : null);
+    } else if (S.tab === "checks") {
+      S.checks = await api("/api/checks");
+      refreshList(`${doc}#${idx}`);
     } else {
       S.figures = await api("/api/figures");
       refreshList(`${doc}#${idx}`);

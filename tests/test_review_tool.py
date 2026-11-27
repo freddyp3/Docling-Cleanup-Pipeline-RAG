@@ -485,3 +485,49 @@ def test_typed_caption_counts_as_a_caption_and_shows_in_the_diff(data_dir):
     # Undo takes the typed caption back out.
     state.undo()
     assert "caption_text" not in state.entry("doc_a", 1)
+
+
+# ---------- checks tab ----------
+
+
+def test_checklists_map_refs_and_show_checked_state(data_dir):
+    checks = data_dir / "03_manual_refined" / "checks"
+    checks.mkdir(parents=True)
+    (checks / "sig.json").write_text(
+        json.dumps(
+            {
+                "title": "Signatures",
+                "description": "d",
+                "items": [
+                    {"doc": "doc_a", "ref": "#/pictures/1", "kind": "k", "why": "w"},
+                    {"doc": "doc_a", "ref": "#/pictures/9", "why": "not in the data"},
+                    {"doc": "nope", "ref": "#/pictures/0", "why": "unknown doc"},
+                ],
+            }
+        )
+    )
+    state = ReviewState(data_dir, max_distance=5, log=lambda *_: None)
+    [lst] = state.checklists()
+    assert (lst["id"], lst["title"], lst["missing"]) == ("sig", "Signatures", 2)
+    [item] = lst["items"]
+    assert (item["idx"], item["page"], item["why"], item["furniture"], item["checked"]) == (1, 2, "w", None, False)
+
+    # Changing the label from the Checks tab: new label + checked, one undo step.
+    state.update_picture("doc_a", 1, {"furniture": "other", "furniture_source": "single", "ungrouped": True, "label_checked": True})
+    [item] = state.checklists()[0]["items"]
+    assert (item["furniture"], item["checked"]) == ("other", True)
+    assert state.undo()["label"] == "other, label checked"
+    assert state.checklists()[0]["items"][0]["checked"] is False
+
+
+def test_no_checks_folder_means_no_lists(data_dir):
+    assert ReviewState(data_dir, max_distance=5, log=lambda *_: None).checklists() == []
+
+
+def test_label_checked_must_be_true(tmp_path):
+    store = AnnotationStore(tmp_path)
+    store.update("doc", "#/pictures/0", {"label_checked": True})
+    store.update("doc", "#/pictures/0", {"label_checked": None})
+    assert "label_checked" not in store.get("doc", "#/pictures/0")
+    with pytest.raises(ValueError):
+        store.update("doc", "#/pictures/0", {"label_checked": "yes"})

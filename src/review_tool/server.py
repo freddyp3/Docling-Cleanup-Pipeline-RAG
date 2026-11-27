@@ -37,6 +37,8 @@ def describe(fields: dict) -> str:
         parts.append("caption fix")
     if "note" in fields:
         parts.append("note")
+    if fields.get("label_checked"):
+        parts.append("label checked")
     return ", ".join(parts) or "edit"
 
 
@@ -59,6 +61,7 @@ class ReviewState:
         self.base_groups = {f"g{i}": g for i, g in enumerate(group_pictures(items, max_distance=max_distance))}
         log(f"[groups] {len(self.base_groups)} groups")
         self.group_of = {m: gid for gid, members in self.base_groups.items() for m in members}
+        self.ref_idx = {stem: {p["ref"]: p["idx"] for p in d["pictures"]} for stem, d in self.docs.items()}
         # doc -> {page: [picture idx, ...]}, only pages that have pictures
         self.page_pics: dict[str, dict[int, list[int]]] = {}
         for stem, d in self.docs.items():
@@ -332,6 +335,43 @@ class ReviewState:
                 )
         return out
 
+    # --- checklists --------------------------------------------------------------
+    # Pictures to double-check, one JSON file per list in 03_manual_refined/checks/:
+    #   {"title": "...", "description": "...", "items": [{"doc": "<stem>", "ref": "#/pictures/3", "why": "..."}]}
+    # Made by scripts/make_checklists.py. Checking a picture saves label_checked on its annotation,
+    # so a picture that is in two lists is checked in both.
+
+    def checklists(self) -> list[dict]:
+        out = []
+        for f in sorted((self.out_dir / "checks").glob("*.json")):
+            data = json.loads(f.read_text())
+            items, missing = [], 0
+            for it in data["items"]:
+                idx = self.ref_idx.get(it["doc"], {}).get(it["ref"])
+                if idx is None:
+                    missing += 1
+                    continue
+                e = self.entry(it["doc"], idx)
+                items.append(
+                    {
+                        **it,
+                        "idx": idx,
+                        "page": self.pic(it["doc"], idx)["page"],
+                        "furniture": e.get("furniture"),
+                        "checked": bool(e.get("label_checked")),
+                    }
+                )
+            out.append(
+                {
+                    "id": f.stem,
+                    "title": data.get("title", f.stem),
+                    "description": data.get("description", ""),
+                    "items": items,
+                    "missing": missing,  # items whose doc or picture isn't in the data
+                }
+            )
+        return out
+
     def summary(self) -> dict:
         docs = []
         for doc, d in self.docs.items():
@@ -412,6 +452,9 @@ def make_handler(state: ReviewState):
                 if parts[:2] == ["api", "figures"]:
                     with state.lock:
                         return self._json(state.figure_queue())
+                if parts[:2] == ["api", "checks"]:
+                    with state.lock:
+                        return self._json(state.checklists())
                 if parts[:2] == ["api", "doc"] and len(parts) == 3:
                     doc = self._doc(parts[2])
                     slim = {k: v for k, v in state.docs[doc].items() if k != "order"}

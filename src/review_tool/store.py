@@ -14,6 +14,7 @@ File: <data>/03_manual_refined/annotations/<doc>.json
       "caption_text": "Figure 2 ...",     # typed caption for text Docling has no item for
       "fixed": true,
       "note": "free text: why it changed",
+      "label_checked": true,              # label double-checked in the Checks tab
       "updated": "2026-11-09T12:00:00"
     }
   }
@@ -32,7 +33,7 @@ from pathlib import Path
 from . import CAPTION_VERDICTS, FURNITURE_CATEGORIES, NOT_FURNITURE
 
 FURNITURE_VALUES = (*FURNITURE_CATEGORIES, NOT_FURNITURE)
-EDITABLE_FIELDS = {"furniture", "furniture_source", "ungrouped", "caption_verdict", "captions", "caption_text", "fixed", "note"}
+EDITABLE_FIELDS = {"furniture", "furniture_source", "ungrouped", "caption_verdict", "captions", "caption_text", "fixed", "note", "label_checked"}
 
 
 def validate(fields: dict) -> None:
@@ -49,6 +50,8 @@ def validate(fields: dict) -> None:
         raise ValueError("captions must be a list of refs")
     if "caption_text" in fields and not isinstance(fields["caption_text"], str):
         raise ValueError("caption_text must be a string")
+    if "label_checked" in fields and fields["label_checked"] is not True:
+        raise ValueError("label_checked must be true (or None to clear it)")
 
 
 class AnnotationStore:
