@@ -524,6 +524,90 @@ def test_no_checks_folder_means_no_lists(data_dir):
     assert ReviewState(data_dir, max_distance=5, log=lambda *_: None).checklists() == []
 
 
+# ---------- cover pages tab ----------
+
+
+def test_cover_pages_list_dev_docs_with_their_logos_and_save_keywords(data_dir, tmp_path_factory):
+    splits = tmp_path_factory.mktemp("repo") / "splits.json"
+    splits.write_text(json.dumps({"dev": ["doc_a"], "test": ["doc_b"]}))
+    state = ReviewState(data_dir, max_distance=5, log=lambda *_: None, splits=splits)
+
+    covers = state.covers()
+    assert covers["split"] == "dev" and covers["keywords"] == []
+    assert [(c["doc"], c["page"], c["logos"], c["reviewed"]) for c in covers["pages"]] == [
+        ("doc_a", 1, [], False),
+        ("doc_a", 2, [], False),
+    ]
+    state.update_picture("doc_a", 0, {"furniture": "logo", "furniture_source": "single"})
+    assert state.covers()["pages"][0]["logos"] == [0]
+
+    # Keywords: trimmed, empty ones dropped, one copy of each ignoring case.
+    covers = state.update_covers({"keywords": [" Prepared for ", "prepared FOR", "", "Inc."]})
+    assert covers["keywords"] == ["Prepared for", "Inc."]
+    covers = state.update_covers({"doc": "doc_a", "page": 2, "reviewed": True})
+    assert [c["reviewed"] for c in covers["pages"]] == [False, True]
+
+    # Saved to a file, so a restart keeps them.
+    saved = json.loads((data_dir / "03_manual_refined" / "logo_keywords.json").read_text())
+    assert saved == {"keywords": ["Prepared for", "Inc."], "reviewed": {"doc_a": [2]}}
+    again = ReviewState(data_dir, max_distance=5, log=lambda *_: None, splits=splits).covers()
+    assert again["keywords"] == ["Prepared for", "Inc."] and again["pages"][1]["reviewed"]
+
+    state.update_covers({"doc": "doc_a", "page": 2, "reviewed": False})
+    assert json.loads(state.keywords_path.read_text())["reviewed"] == {}
+
+    for bad in (
+        {"keywords": "Inc."},
+        {"keywords": [1]},
+        {"doc": "doc_a", "page": 9, "reviewed": True},
+        {"doc": "doc_a", "page": True, "reviewed": True},
+        {"doc": "doc_a", "page": 1, "reviewed": "yes"},
+        ["not", "an", "object"],
+    ):
+        with pytest.raises(ValueError):
+            state.update_covers(bad)
+    with pytest.raises(KeyError):
+        state.update_covers({"doc": "nope", "page": 1, "reviewed": True})
+
+
+def test_cover_pages_without_a_splits_file_use_every_doc(data_dir, tmp_path_factory):
+    missing = tmp_path_factory.mktemp("repo") / "splits.json"
+    covers = ReviewState(data_dir, max_distance=5, log=lambda *_: None, splits=missing).covers()
+    assert covers["split"] == "all"
+    assert [(c["doc"], c["page"]) for c in covers["pages"]] == [("doc_a", 1), ("doc_a", 2), ("doc_b", 1), ("doc_b", 2)]
+
+
+def test_cover_pages_routes(data_dir, tmp_path_factory):
+    import threading
+    import urllib.error
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+
+    from src.review_tool.server import make_handler
+
+    state = ReviewState(data_dir, max_distance=5, log=lambda *_: None, splits=tmp_path_factory.mktemp("repo") / "none.json")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(state))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+
+    def call(path, body=None):
+        data = json.dumps(body).encode() if body is not None else None
+        with urllib.request.urlopen(urllib.request.Request(base + path, data=data)) as res:
+            return json.loads(res.read())
+
+    try:
+        assert len(call("/api/covers")["pages"]) == 4
+        assert call("/api/covers", {"keywords": ["Corp."]})["keywords"] == ["Corp."]
+        assert call("/api/covers")["keywords"] == ["Corp."]
+        for bad in ({"keywords": "Corp."}, {"doc": "nope", "page": 1, "reviewed": True}, [1, 2]):
+            with pytest.raises(urllib.error.HTTPError) as err:
+                call("/api/covers", bad)
+            assert err.value.code == 400
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_label_checked_must_be_true(tmp_path):
     store = AnnotationStore(tmp_path)
     store.update("doc", "#/pictures/0", {"label_checked": True})

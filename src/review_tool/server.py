@@ -43,10 +43,13 @@ def describe(fields: dict) -> str:
 
 
 class ReviewState:
-    def __init__(self, data_dir: Path, max_distance: int, log=print):
+    def __init__(self, data_dir: Path, max_distance: int, log=print, splits: Path | None = None):
         self.data_dir = data_dir
         self.cache_dir = data_dir / ".review_cache"
         self.out_dir = data_dir / "03_manual_refined"
+        # dev/test split, for the Cover pages tab (dev only). Default: splits.json next to the data folder.
+        self.splits_path = splits if splits is not None else data_dir.parent / "splits.json"
+        self.keywords_path = self.out_dir / "logo_keywords.json"
         build_cache(data_dir, self.cache_dir, log=log)
         self.store = AnnotationStore(self.out_dir / "annotations")
         self.lock = threading.Lock()
@@ -372,6 +375,75 @@ class ReviewState:
             )
         return out
 
+    # --- cover pages ------------------------------------------------------------
+    # The first pages of each dev document, for building the logo keyword list (v1 plan, T1.0).
+    # Keywords and reviewed pages are saved in 03_manual_refined/logo_keywords.json:
+    #   {"keywords": ["Prepared for", ...], "reviewed": {"<doc>": [1, 2]}}
+
+    COVER_PAGES = 5  # the tab's page filter goes up to this
+
+    def cover_docs(self) -> tuple[str, list[str]]:
+        """("dev", the dev docs) from the splits file, or ("all", every doc) if there is no splits file."""
+        if self.splits_path.exists():
+            dev = set(json.loads(self.splits_path.read_text())["dev"])
+            return "dev", [doc for doc in self.docs if doc in dev]
+        return "all", list(self.docs)
+
+    def _keywords_file(self) -> dict:
+        data = json.loads(self.keywords_path.read_text()) if self.keywords_path.exists() else {}
+        return {"keywords": data.get("keywords", []), "reviewed": data.get("reviewed", {})}
+
+    def covers(self) -> dict:
+        split, docs = self.cover_docs()
+        kw = self._keywords_file()
+        pages = []
+        for doc in docs:
+            n_pages = len(self.docs[doc]["pages"])
+            for page in range(1, min(n_pages, self.COVER_PAGES) + 1):
+                idxs = self.page_pics[doc].get(page, [])
+                logos = [i for i in idxs if self.entry(doc, i).get("furniture") == "logo"]
+                reviewed = page in kw["reviewed"].get(doc, [])
+                pages.append({"doc": doc, "page": page, "n_pages": n_pages, "logos": logos, "reviewed": reviewed})
+        return {"split": split, "max_pages": self.COVER_PAGES, "keywords": kw["keywords"], "pages": pages}
+
+    def update_covers(self, body: dict) -> dict:
+        """{"keywords": [...]} replaces the keyword list; {"doc", "page", "reviewed": bool} marks one page."""
+        if not isinstance(body, dict):
+            raise ValueError("expected a JSON object")
+        kw = self._keywords_file()
+        if "keywords" in body:
+            words = body["keywords"]
+            if not isinstance(words, list) or not all(isinstance(w, str) for w in words):
+                raise ValueError("keywords must be a list of strings")
+            seen, clean = set(), []
+            for w in (w.strip() for w in words):
+                if w and w.lower() not in seen:  # one copy of each keyword, ignoring case
+                    seen.add(w.lower())
+                    clean.append(w)
+            kw["keywords"] = clean
+        if "doc" in body:
+            doc, page, reviewed = body["doc"], body.get("page"), body.get("reviewed")
+            if doc not in self.docs:
+                raise KeyError(doc)
+            if isinstance(page, bool) or not isinstance(page, int) or not 1 <= page <= len(self.docs[doc]["pages"]):
+                raise ValueError(f"bad page: {page!r}")
+            if not isinstance(reviewed, bool):
+                raise ValueError("reviewed must be true or false")
+            pages = set(kw["reviewed"].get(doc, []))
+            if reviewed:
+                pages.add(page)
+            else:
+                pages.discard(page)
+            if pages:
+                kw["reviewed"][doc] = sorted(pages)
+            else:
+                kw["reviewed"].pop(doc, None)
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        tmp = self.keywords_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(kw, indent=1, ensure_ascii=False))
+        tmp.replace(self.keywords_path)
+        return self.covers()
+
     def summary(self) -> dict:
         docs = []
         for doc, d in self.docs.items():
@@ -455,6 +527,9 @@ def make_handler(state: ReviewState):
                 if parts[:2] == ["api", "checks"]:
                     with state.lock:
                         return self._json(state.checklists())
+                if parts[:2] == ["api", "covers"]:
+                    with state.lock:
+                        return self._json(state.covers())
                 if parts[:2] == ["api", "doc"] and len(parts) == 3:
                     doc = self._doc(parts[2])
                     slim = {k: v for k, v in state.docs[doc].items() if k != "order"}
@@ -494,6 +569,8 @@ def make_handler(state: ReviewState):
                         return self._json({"ok": True, **state.accept_page(doc, int(body["page"]))})
                     if parts == ["api", "undo"]:
                         return self._json({"ok": True, "undone": state.undo()})
+                    if parts == ["api", "covers"]:
+                        return self._json(state.update_covers(body))
             except (KeyError, ValueError, IndexError, json.JSONDecodeError) as e:
                 return self._json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
             return self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)

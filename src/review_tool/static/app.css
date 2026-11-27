@@ -103,6 +103,13 @@ main.bydoc .row img { width: 64px; height: 64px; }
 .item.pick { cursor: pointer; font-weight: 600; }
 .item.cap { background: color-mix(in srgb, var(--cap) 20%, transparent); color: var(--text); box-shadow: inset 3px 0 var(--cap); }
 .item.sel { background: var(--sel); color: var(--text); box-shadow: inset 3px 0 var(--pic); }
+/* Cover pages */
+.item.wrap { white-space: normal; cursor: pointer; }
+.item.wrap .txt { overflow: visible; }
+.item.wrap:hover { background: color-mix(in srgb, var(--cand) 12%, transparent); }
+.item mark { background: color-mix(in srgb, var(--cap) 35%, transparent); color: inherit; border-radius: 2px; }
+.row .noimg { width: 44px; height: 44px; flex: none; display: flex; align-items: center; justify-content: center; text-align: center; font-size: 10px; color: var(--muted); border: 1px dashed var(--border); }
+#kw-input { width: 100%; display: block; margin: 4px 0 6px; }
 #pdf-toolbar { display: flex; gap: 6px; align-items: center; padding: 6px 8px; border-bottom: 1px solid var(--border); background: var(--panel); }
 #pdf-doc { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #pdf-scroll { flex: 1; overflow: auto; padding: 10px; }

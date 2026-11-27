@@ -24,7 +24,9 @@ const S = {
     figures: { status: "unreviewed", doc: "" },
     fix: { status: "unfixed", verdict: "any", doc: "" },
     checks: { list: "", status: "unchecked" },
+    covers: { pages: "3", status: "unreviewed" },
   },
+  covers: null, // Cover pages tab: {split, max_pages, keywords, pages}
   list: [],
   sel: 0,
   member: 0, // selected member within a group
@@ -716,6 +718,153 @@ TABS.checks = {
   },
 };
 
+// ---------- tab: cover pages ----------
+// The first pages of each dev document, for building the logo keyword list (v1 plan, T1.0).
+// Keywords and reviewed pages are saved in 03_manual_refined/logo_keywords.json.
+const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// Whole words, any case: "dated" doesn't match inside "Updated". Longest keywords are tried first.
+function keywordRe(words) {
+  const alts = words.filter(Boolean).sort((a, b) => b.length - a.length).map(reEsc);
+  return alts.length ? new RegExp(`(?<![\\p{L}\\p{N}])(?:${alts.join("|")})(?![\\p{L}\\p{N}])`, "giu") : null;
+}
+
+function markKeywords(text, re) {
+  if (!re) return esc(text);
+  let out = "", last = 0;
+  for (const m of text.matchAll(re)) {
+    out += `${esc(text.slice(last, m.index))}<mark>${esc(m[0])}</mark>`;
+    last = m.index + m[0].length;
+  }
+  return out + esc(text.slice(last));
+}
+
+TABS.covers = {
+  key: (c) => `${c.doc}:${c.page}`,
+  async enter() {
+    S.covers = await api("/api/covers");
+    renderFilters([
+      { key: "pages", label: "Pages", options: [1, 2, 3, 5].filter((n) => n <= S.covers.max_pages).map((n) => [String(n), `First ${n}`]) },
+      { key: "status", label: "Status", options: [["unreviewed", "Unreviewed"], ["reviewed", "Reviewed"], ["all", "All"]] },
+    ]);
+    this.renderKeywords();
+    refreshList();
+  },
+  inRange: (c) => c.page <= +S.filters.covers.pages,
+  filter() {
+    const st = S.filters.covers.status;
+    return S.covers.pages.filter((c) => this.inRange(c) && (st === "all" || (st === "reviewed") === c.reviewed));
+  },
+  count(n) {
+    const all = S.covers.pages.filter(this.inRange);
+    const done = all.filter((c) => c.reviewed).length;
+    const scope = S.covers.split === "dev" ? "dev documents" : "all documents (no splits.json found)";
+    return `${n} shown · ${done}/${all.length} pages reviewed · ${scope}`;
+  },
+  empty() {
+    $("detail-pane").innerHTML = `<p class="hint">Nothing here with these filters.</p>`;
+    $("overlay").innerHTML = "";
+  },
+  row(c) {
+    const img = c.logos.length ? `<img loading="lazy" src="${thumb(c.doc, c.logos[0])}">` : `<div class="noimg">no logo</div>`;
+    return `${img}<div class="meta"><div>${esc(shortDoc(c.doc))}</div>
+      <div class="sub">p. ${c.page}/${c.n_pages} · ${plural(c.logos.length, "logo")}${c.reviewed ? ' <span class="badge done">reviewed</span>' : ""}</div></div>`;
+  },
+  async detail(c, seq) {
+    const [data, d] = await Promise.all([api(`/api/page/${enc(c.doc)}/${c.page}`), getDoc(c.doc)]);
+    if (stale(seq)) return; // you moved on while this was loading
+    const re = keywordRe(S.covers.keywords);
+    const picLabel = (idx) => {
+      const p = data.pictures.find((x) => x.idx === idx);
+      const f = p && p.entry.furniture;
+      return f ? FURN_LABEL[f] : "undecided";
+    };
+    const rows = data.items.map((it) => {
+      const pad = `padding-left:${8 + it.depth * 16}px`;
+      if (it.idx != null) {
+        const logo = c.logos.includes(it.idx);
+        return `<div class="item${logo ? " sel" : ""}" style="${pad}"><span class="lab">${esc(it.label)}</span><span class="txt">#${it.idx} · ${esc(picLabel(it.idx))}</span></div>`;
+      }
+      const hit = re && it.text.search(re) >= 0;
+      return `<div class="item wrap${it.layer === "furniture" ? " furn" : ""}${hit ? " cap" : ""}" style="${pad}" data-text="${esc(it.text)}" title="Click to copy into the keyword box">
+        <span class="lab">${esc(it.label)}</span><span class="txt">${markKeywords(it.text, re)}</span></div>`;
+    });
+    $("detail-pane").innerHTML = `
+      <h2>${esc(shortDoc(c.doc))} · p. ${c.page}/${c.n_pages}</h2>
+      <div class="sub">${plural(c.logos.length, "picture")} labelled logo on this page (blue) · keyword matches in green</div>
+      <div class="actions"><button id="cov-reviewed" class="${c.reviewed ? "" : "active"}"><kbd>y</kbd>${c.reviewed ? "Reviewed · mark not reviewed" : "Mark reviewed"}</button></div>
+      <p class="hint">Click a text line to copy it into the keyword box, then trim it to the keyword and press Enter.</p>
+      ${rows.join("") || `<p class="hint">Docling has no items on this page.</p>`}`;
+    $("cov-reviewed").onclick = () => this.toggleReviewed();
+    for (const r of $("detail-pane").querySelectorAll(".item[data-text]")) {
+      r.onclick = () => {
+        const box = $("kw-input");
+        box.value = r.dataset.text;
+        box.focus();
+        box.select();
+      };
+    }
+    S.shown = c;
+    // PDF: logos in blue, other pictures dashed, text with a keyword in green (on any page you move to).
+    showPdf(c.doc, c.page, (page, dd) => {
+      const boxes = [];
+      for (const p of dd.pictures) {
+        if (p.page !== page) continue;
+        const logo = (dd.annotations[p.ref] || {}).furniture === "logo";
+        boxes.push({ bbox: p.bbox, cls: logo ? "pic" : "otherpic" });
+      }
+      if (re) for (const t of dd.texts) if (t.page === page && t.text.search(re) >= 0) boxes.push({ bbox: t.bbox, cls: "cap", title: t.text });
+      return boxes;
+    });
+  },
+  // The keyword list, under the page list.
+  renderKeywords(focus = false) {
+    const kws = S.covers.keywords;
+    $("pic-controls").innerHTML = `<div class="hint">Logo keywords (${kws.length}) · whole words, any case</div>
+      <input id="kw-input" type="text" placeholder="Type a keyword, Enter to add">
+      ${kws.length
+        ? kws.map((w, i) => `<div class="caption-box"><button data-i="${i}" title="Remove">✕</button>${esc(w)}</div>`).join("")
+        : `<div class="caption-box none">No keywords yet</div>`}`;
+    const box = $("kw-input");
+    box.onkeydown = (e) => {
+      if (e.key === "Enter") { e.preventDefault(); this.addKeyword(box.value); }
+      if (e.key === "Escape") box.blur();
+    };
+    for (const b of $("pic-controls").querySelectorAll("button[data-i]")) {
+      b.onclick = () => this.saveKeywords(kws.filter((_, i) => i !== +b.dataset.i));
+    }
+    if (focus) box.focus();
+  },
+  addKeyword(raw) {
+    const w = raw.trim();
+    if (!w) return;
+    if (S.covers.keywords.some((k) => k.toLowerCase() === w.toLowerCase())) { toast(`"${w}" is already on the list`); return; }
+    this.saveKeywords([...S.covers.keywords, w], true);
+  },
+  saveKeywords(keywords, focus = false) {
+    enqueue(async () => {
+      S.covers = await api("/api/covers", { keywords });
+      this.renderKeywords(focus);
+      const cur = S.list[S.sel];
+      refreshList(cur ? this.key(cur) : null); // redraws the highlights
+    });
+  },
+  toggleReviewed() {
+    const c = shownItem();
+    if (!c) return;
+    const pos = S.sel;
+    decideAction(async () => {
+      S.covers = await api("/api/covers", { doc: c.doc, page: c.page, reviewed: !c.reviewed });
+      if (!c.reviewed) advance(this, c, pos); // just marked reviewed: go to the next page
+      else refreshList(this.key(c));
+    });
+  },
+  key_(e) {
+    if (e.key === "y") { this.toggleReviewed(); return true; }
+    return false;
+  },
+};
+
 // ---------- tab: by document ----------
 // One document, one page at a time: PDF page | pictures on the page | Docling items on the page.
 // 02 is the starting point: a picture with no saved decision is shown with 02's layer and captions.
@@ -1125,6 +1274,11 @@ async function undoOne() {
     } else if (S.tab === "checks") {
       S.checks = await api("/api/checks");
       refreshList(`${doc}#${idx}`);
+    } else if (S.tab === "covers") {
+      // z undoes label changes only (not keyword edits); a label change can change a page's logos.
+      S.covers = await api("/api/covers");
+      const cur = S.list[S.sel];
+      refreshList(cur ? TABS.covers.key(cur) : null);
     } else {
       S.figures = await api("/api/figures");
       refreshList(`${doc}#${idx}`);
