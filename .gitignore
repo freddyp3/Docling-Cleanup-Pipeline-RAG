@@ -1,4 +1,6 @@
-benchmark_data/
+# Data folder: only the reviewed ground truth is tracked.
+benchmark_data/*
+!benchmark_data/03_manual_refined/
 .venv/
 .claude/launch.json
 __pycache__/
