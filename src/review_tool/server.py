@@ -12,10 +12,17 @@ from urllib.parse import unquote, urlparse
 
 from . import CAPTION_VERDICTS, FURNITURE_CATEGORIES, NOT_FURNITURE
 from .cache import build_cache, doc_stems, load_cached_doc
-from .grouping import group_pictures
+from .grouping import DEFAULT_MAX_SHIFT, group_pictures
 from .store import AnnotationStore, validate
 
 STATIC_DIR = Path(__file__).parent / "static"
+
+
+def page_centre(doc: dict, pic: dict) -> tuple[float, float]:
+    """The picture's centre as fractions of its page (origin top-left), for grouping by position."""
+    w, h = doc["pages"][str(pic["page"])]
+    x0, y0, x1, y1 = pic["bbox"]
+    return (x0 + x1) / 2 / w, (y0 + y1) / 2 / h
 
 LABELS = {
     "logo": "logo",
@@ -43,7 +50,14 @@ def describe(fields: dict) -> str:
 
 
 class ReviewState:
-    def __init__(self, data_dir: Path, max_distance: int, log=print, splits: Path | None = None):
+    def __init__(
+        self,
+        data_dir: Path,
+        max_distance: int,
+        log=print,
+        splits: Path | None = None,
+        max_shift: float = DEFAULT_MAX_SHIFT,
+    ):
         self.data_dir = data_dir
         self.cache_dir = data_dir / ".review_cache"
         self.out_dir = data_dir / "03_manual_refined"
@@ -59,9 +73,10 @@ class ReviewState:
         items = []
         for stem, d in self.docs.items():
             for p in d["pictures"]:
-                items.append(((stem, p["idx"]), int(p["hash"], 16), p["img_w"] / max(p["img_h"], 1)))
+                items.append(((stem, p["idx"]), int(p["hash"], 16), p["img_w"] / max(p["img_h"], 1), page_centre(d, p)))
         log(f"[groups] grouping {len(items)} pictures")
-        self.base_groups = {f"g{i}": g for i, g in enumerate(group_pictures(items, max_distance=max_distance))}
+        groups = group_pictures(items, max_distance=max_distance, max_shift=max_shift)
+        self.base_groups = {f"g{i}": g for i, g in enumerate(groups)}
         log(f"[groups] {len(self.base_groups)} groups")
         self.group_of = {m: gid for gid, members in self.base_groups.items() for m in members}
         self.ref_idx = {stem: {p["ref"]: p["idx"] for p in d["pictures"]} for stem, d in self.docs.items()}
@@ -578,8 +593,8 @@ def make_handler(state: ReviewState):
     return Handler
 
 
-def serve(data_dir: Path, host: str, port: int, max_distance: int) -> None:
-    state = ReviewState(data_dir, max_distance)
+def serve(data_dir: Path, host: str, port: int, max_distance: int, max_shift: float = DEFAULT_MAX_SHIFT) -> None:
+    state = ReviewState(data_dir, max_distance, max_shift=max_shift)
     server = ThreadingHTTPServer((host, port), make_handler(state))
     print(f"[review] open http://{host}:{port}")
     try:

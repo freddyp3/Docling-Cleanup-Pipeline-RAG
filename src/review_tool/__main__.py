@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .cache import build_cache
 from .export import export_docling, write_diff
-from .grouping import DEFAULT_MAX_DISTANCE
+from .grouping import DEFAULT_MAX_DISTANCE, DEFAULT_MAX_SHIFT
 from .server import serve
 
 
@@ -20,6 +20,12 @@ def main() -> None:
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=8765)
     s.add_argument("--max-distance", type=int, default=DEFAULT_MAX_DISTANCE, help="max dHash bit distance within a group")
+    s.add_argument(
+        "--max-shift",
+        type=float,
+        default=DEFAULT_MAX_SHIFT,
+        help="max distance between group members' centres, as a fraction of the page width and height",
+    )
 
     sub.add_parser("cache", help="build the cache only")
     sub.add_parser("diff", help="write 03_manual_refined/DIFF.md")
@@ -28,7 +34,7 @@ def main() -> None:
 
     args = ap.parse_args()
     if args.cmd == "serve":
-        serve(args.data, args.host, args.port, args.max_distance)
+        serve(args.data, args.host, args.port, args.max_distance, args.max_shift)
     elif args.cmd == "cache":
         build_cache(args.data, args.data / ".review_cache")
     elif args.cmd == "diff":

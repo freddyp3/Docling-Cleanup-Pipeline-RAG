@@ -93,26 +93,44 @@ def test_dhash_same_image_same_hash_and_different_images_differ():
     assert dhash(a) != dhash(c)
 
 
+TOP = (0.5, 0.05)  # a picture centred at the top of the page
+
+
 def test_grouping_identical_near_and_far():
     items = [
-        (("d", 0), 0b0, 1.0),
-        (("d", 1), 0b0, 1.0),
-        (("d", 2), 0b111, 1.0),  # 3 bits away -> same group
-        (("d", 3), 2**64 - 1, 1.0),  # far away -> own group
+        (("d", 0), 0b0, 1.0, TOP),
+        (("d", 1), 0b0, 1.0, TOP),
+        (("d", 2), 0b111, 1.0, TOP),  # 3 bits away -> same group
+        (("d", 3), 2**64 - 1, 1.0, TOP),  # far away -> own group
     ]
     groups = group_pictures(items, max_distance=5)
     assert sorted(map(sorted, groups)) == [[("d", 0), ("d", 1), ("d", 2)], [("d", 3)]]
 
 
 def test_grouping_splits_on_aspect_ratio():
-    items = [(("d", 0), 0, 1.0), (("d", 1), 0, 3.0)]
+    items = [(("d", 0), 0, 1.0, TOP), (("d", 1), 0, 3.0, TOP)]
     assert len(group_pictures(items)) == 2
+
+
+def test_grouping_splits_on_position():
+    # The same logo in the header of two pages, and on the cover lower down.
+    items = [
+        (("d", 0), 0, 2.0, (0.50, 0.05)),
+        (("d", 1), 0, 2.0, (0.52, 0.06)),  # 2% / 1% off: same place
+        (("d", 2), 0, 2.0, (0.50, 0.75)),  # cover logo: same image, different place
+        (("d", 3), 0, 2.0, (0.56, 0.05)),  # 6% to the side: just outside 5%
+    ]
+    groups = group_pictures(items)
+    assert sorted(map(sorted, groups)) == [[("d", 0), ("d", 1)], [("d", 2)], [("d", 3)]]
+    # A looser shift puts the side one back with the header logos; position can also be switched off.
+    assert [("d", 0), ("d", 1), ("d", 3)] in map(sorted, group_pictures(items, max_shift=0.1))
+    assert len(group_pictures(items, max_shift=1.0)) == 1
 
 
 def test_grouping_does_not_chain():
     # A~B (4 bits) and B~C (4 bits) but A and C are 8 bits apart.
     a, b, c = 0, 0b1111, 0b11111111
-    items = [(("d", 0), a, 1.0), (("d", 1), a, 1.0), (("d", 2), b, 1.0), (("d", 3), c, 1.0)]
+    items = [(("d", 0), a, 1.0, TOP), (("d", 1), a, 1.0, TOP), (("d", 2), b, 1.0, TOP), (("d", 3), c, 1.0, TOP)]
     groups = group_pictures(items, max_distance=5)
     assert not any(("d", 0) in g and ("d", 3) in g for g in groups)
 
