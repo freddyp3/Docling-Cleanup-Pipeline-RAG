@@ -633,3 +633,20 @@ def test_label_checked_must_be_true(tmp_path):
     assert "label_checked" not in store.get("doc", "#/pictures/0")
     with pytest.raises(ValueError):
         store.update("doc", "#/pictures/0", {"label_checked": "yes"})
+
+
+def test_diff_and_export_find_a_doc_whose_name_is_nfd_in_02_and_nfc_in_annotations(tmp_path):
+    import unicodedata
+
+    name = "000000001_Corporation_Minière_Exemple"
+    nfd, nfc = unicodedata.normalize("NFD", name), unicodedata.normalize("NFC", name)
+    assert nfd != nfc
+    (tmp_path / "02_post_processed").mkdir()
+    doc = make_doc([picture(0, 1, png_uri(0.3), "body")], [text(0, 1, "Figure 1: Map")])
+    (tmp_path / "02_post_processed" / f"{nfd}.json").write_text(json.dumps(doc))
+    store = AnnotationStore(tmp_path / "03_manual_refined" / "annotations")
+    store.update(nfc, "#/pictures/0", {"furniture": "logo", "note": "accent doc"})
+    assert unicodedata.normalize("NFC", write_diff(tmp_path, log=lambda *_: None).read_text()).count(f"## {nfc}") == 1
+    assert export_docling(tmp_path, log=lambda *_: None) == 1
+    out = next((tmp_path / "03_manual_refined" / "docling").glob("*.json"))
+    assert json.loads(out.read_text())["pictures"][0]["content_layer"] == "furniture"
