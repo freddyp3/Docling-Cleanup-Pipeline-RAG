@@ -219,24 +219,64 @@ def test_load_predictions_reads_output(env):
                 assert removed is False
 
 
+def expected_rule(p: dict, th: dict) -> tuple[str, str] | None:
+    """Amended decision rule. None when a probability sits within rounding of a cutoff."""
+    eps = 1e-3  # CSV probabilities are rounded
+    ps = sorted(((p[c], c) for c in CATS), reverse=True)
+    (p1, top), (p2, second) = ps[0], ps[1]
+    mc, mg = th["min_conf"], th["margin"]
+    near = [p1 - mc[top], p1 - p2 - mg[top], p2 - mc[second], p1 - th["keep_below"]]
+    if any(abs(x) < eps for x in near) or abs(p1 - p2) < eps:
+        return None
+    if p1 >= mc[top] and (p1 - p2 >= mg[top] or p2 >= mc[second]):
+        return "remove", top
+    if p1 < th["keep_below"]:
+        return "keep", top
+    return "pass_on", top
+
+
 def test_decision_rule_matches_predictions_csv(env):
+    th = json.loads((env["data"] / "models" / "filter_v1.json").read_text())["thresholds"]
     rows = read_csv(env["cv_out"] / "filter_v1_predictions.csv")
     assert rows
-    eps = 1e-3  # CSV probabilities are rounded
     for r in rows:
-        ps = sorted(((float(r[f"p_{c}"]), c) for c in CATS), reverse=True)
-        (p1, top), (p2, _) = ps[0], ps[1]
-        if abs(p1 - 0.5) < eps or abs(p1 - p2 - 0.2) < eps:
+        exp = expected_rule({c: float(r[f"p_{c}"]) for c in CATS}, th)
+        if exp is None:
             continue
-        if p1 >= 0.5 and p1 - p2 >= 0.2:
-            expected = "remove"
-        elif p1 < 0.5:
-            expected = "keep"
-        else:
-            expected = "pass_on"
-        assert r["rule"] == expected, r
-        if expected == "remove":
-            assert r["top"] == top
+        assert r["rule"] == exp[0], r
+        if exp[0] == "remove":
+            assert r["top"] == exp[1]
+
+
+def test_both_top_confident_removed_as_top(env):
+    # min_conf 0 everywhere, margin unreachable: under the amended rule the runner-up always reaches its
+    # own min_conf, so every picture is removed as its top category (old rule: none would be).
+    model = write_model(env, "both_confident.json", min_conf=0.0, margin=1.5, keep_below=0.5)
+    out_dir = env["root"] / "both_confident_out"
+    run_cli(env["data"], env["apply_splits"], "figures", "--split", "test", "--model", str(model), "--out", str(out_dir))
+    rows = {(r["doc"], r["ref"]): r for r in read_csv(out_dir / "filter_v1_predictions.csv")}
+    n = 0
+    for doc in env["dev"]:
+        out = json.loads((out_dir / f"{doc}.json").read_text())
+        for pic in out["pictures"]:
+            r = rows[(doc, pic["self_ref"])]
+            top = max(CATS, key=lambda c: float(r[f"p_{c}"]))
+            assert pic["content_layer"] == "furniture", r
+            [a] = filter_annotations(pic)
+            assert a["provenance"] == f"filter_v1:{r['top']}"
+            assert r["rule"] == "remove"
+            assert float(r[f"p_{r['top']}"]) == float(r[f"p_{top}"])
+            n += 1
+    assert n > 0
+
+
+def test_top_below_its_min_conf_never_removed(env):
+    # min_conf above 1 everywhere: the top never reaches its own min_conf, so nothing is removed.
+    model = write_model(env, "none_confident.json", min_conf=1.5, margin=1.5, keep_below=0.5)
+    out_dir = env["root"] / "none_confident_out"
+    run_cli(env["data"], env["apply_splits"], "figures", "--split", "test", "--model", str(model), "--out", str(out_dir))
+    for doc in env["dev"]:
+        assert not any(removed for removed, _ in load_predictions(out_dir, doc).values())
 
 
 # ---------------------------------------------------------------- CLI refusals
@@ -312,7 +352,7 @@ def test_train_only_on_dev(env, split):
 SPEC_MODEL_FEATURES = {
     "header_footer": ["repeat_hash_share", "repeat_box_share", "edge_dist", "height", "area", "has_caption"],
     "logo": ["page_frac", "repeat_box_share", "repeat_hash_share", "page1_and_keyword", "kw_prepared_for",
-             "y_center", "area", "has_caption", "pair_l1_", "pair_l2_", "pair_l4_", "pair_l5_", "pair_l8_"],
+             "y_center", "area", "has_caption", "pair_l1_", "pair_l4_", "pair_l5_", "pair_l8_"],
     "other": ["edge_dist", "grey_share", "repeat_hash_share", "near_credentials",
               "pair_o1_", "pair_o5_", "pair_o6_", "pair_o7_", "pair_o9_", "pair_o10_"],
     "decorative": ["on_page1", "page_frac", "repeat_box_share",
@@ -336,10 +376,12 @@ def test_model_is_json_not_pickle(env):
 def test_model_contents(env):
     m = json.loads((env["data"] / "models" / "filter_v1.json").read_text())
     th = m["thresholds"]
-    for c in CATS:
-        assert th["min_conf"][c] == pytest.approx(0.5)
-        assert th["margin"][c] == pytest.approx(0.2)
+    frozen = {"header_footer": (0.3, 0.1), "logo": (0.5, 0.1), "other": (0.5, 0.2), "decorative": (0.3, 0.2)}
+    for c, (mc, mg) in frozen.items():
+        assert th["min_conf"][c] == pytest.approx(mc), c
+        assert th["margin"][c] == pytest.approx(mg), c
     assert th["keep_below"] == pytest.approx(0.5)
+    assert not [n for n in m["models"]["logo"]["features"] if n.startswith("pair_l2_")]
     assert sorted(m["training_docs"]) == env["dev"]
     for c in CATS:
         e = m["models"][c]
@@ -552,3 +594,40 @@ def test_pair_or_conditions(prefix):
         row[a], row[b] = va, vb
         assert pair_value(prefix, row) == exp, (a, va, b, vb)
 
+
+# ---------------------------------------------------------------- CV groups: identical text
+
+
+TWIN_PREFIX = "000000001_"  # logo, decorative and other labels, so its absence from training matters
+
+
+def test_identical_docs_share_a_cv_fold(env):
+    """A copy of a doc under another company prefix must be held out together with it (amended spec:
+    docs with identical text are one CV group). Then the original's out-of-fold predictions come from the
+    same training set as in the run without the copy, so they must be identical."""
+    root = env["root"] / "twin"
+    data = root / "data"
+    shutil.copytree(env["data"] / "01_raw_docling", data / "01_raw_docling")
+    shutil.copytree(env["data"] / "03_manual_refined", data / "03_manual_refined")
+    orig = find_doc(TWIN_PREFIX)
+    twin = "000999999_Twin_Copy_Resources_Inc._(000999999)" + orig[orig.index(")") + 1:]
+    shutil.copy(data / "01_raw_docling" / f"{orig}.json", data / "01_raw_docling" / f"{twin}.json")
+    shutil.copy(data / "03_manual_refined" / "annotations" / f"{orig}.json",
+                data / "03_manual_refined" / "annotations" / f"{twin}.json")
+    splits = root / "splits.json"
+    splits.write_text(json.dumps({"dev": sorted(env["dev"] + [twin]), "test": env["test"]}))
+    out = root / "cv"
+    run_cli(data, splits, "figures", "--split", "dev", "--cv", "company", "--out", str(out))
+
+    base = {r["ref"]: r for r in read_csv(env["cv_out"] / "filter_v1_predictions.csv") if r["doc"] == orig}
+    rows = read_csv(out / "filter_v1_predictions.csv")
+    with_twin = {r["ref"]: r for r in rows if r["doc"] == orig}
+    twin_rows = {r["ref"]: r for r in rows if r["doc"] == twin}
+    drop = lambda r: {k: v for k, v in r.items() if k != "doc"}
+    assert base and set(base) == set(with_twin) == set(twin_rows)
+    for ref in base:
+        assert drop(with_twin[ref]) == drop(base[ref]), ref
+        assert drop(twin_rows[ref]) == drop(base[ref]), ref
+    a = json.loads((out / f"{orig}.json").read_text())["pictures"]
+    b = json.loads((env["cv_out"] / f"{orig}.json").read_text())["pictures"]
+    assert a == b

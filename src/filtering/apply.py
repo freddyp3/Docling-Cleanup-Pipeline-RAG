@@ -18,7 +18,7 @@ from src.benchmark.figures import load_ground_truth, load_predictions
 from src.review_tool import FURNITURE_CATEGORIES
 
 from .features import load_keywords
-from .model import CATEGORIES, MODEL_NAME, Model, cv_folds, decide, fit, load_features
+from .model import CATEGORIES, MODEL_NAME, Model, content_hashes, cv_folds, decide, fit, load_features
 
 PREDICTIONS_CSV = f"{MODEL_NAME}_predictions.csv"
 
@@ -100,11 +100,12 @@ def figures(
         keywords = load_keywords(data_dir)
         rows_by_doc = load_features(data_dir, docs, keywords, input_dir, log=log)
         gt = load_ground_truth(data_dir / "03_manual_refined" / "annotations", docs)
+        folds = cv_folds(docs, content_hashes(data_dir, docs, input_dir))
         model_for = {}
-        for train_docs, held in cv_folds(docs):
+        for train_docs, held in folds:
             m = fit({d: rows_by_doc[d] for d in train_docs}, gt, keywords)
             model_for.update({d: m for d in held})
-        log(f"[figures] leave-one-company-out: {len(cv_folds(docs))} folds")
+        log(f"[figures] leave-one-company-out: {len(folds)} folds (companies with identical documents merged)")
     else:
         model = Model.load(model_path)
         rows_by_doc = load_features(data_dir, docs, model.keywords, input_dir, log=log)

@@ -5,6 +5,8 @@ python -m src.filtering analyze --category header_footer|logo|other|decorative|a
 python -m src.filtering train --split dev [--model PATH]
 python -m src.filtering figures --split dev|test|all [--input DIR] [--out DIR] [--cv company] [--model PATH]
 python -m src.filtering errors --stage DIR --split dev [--out CSV]
+python -m src.filtering tune --split dev [--out DIR]
+python -m src.filtering ablate --split dev [--out DIR]
 
 Common options: --data DIR (default benchmark_data), --splits FILE (default splits.json).
 """
@@ -16,7 +18,7 @@ from pathlib import Path
 
 from src.benchmark.figures import load_splits
 
-from . import apply, model
+from . import apply, model, tuning
 from .analysis import run as run_analysis
 from .features import CATEGORY_FEATURES, dump
 
@@ -46,6 +48,13 @@ def main() -> None:
     e.add_argument("--stage", required=True, help="stage folder, relative to --data or absolute")
     e.add_argument("--split", choices=("dev", "test", "all"), default="dev")
     e.add_argument("--out", type=Path, default=None, help="default: <stage>/errors_<split>.csv")
+    for name, desc, default in (
+        ("tune", "sweep the decision thresholds on the dev out-of-fold probabilities", "tuning"),
+        ("ablate", "rerun dev cross-validation with feature groups dropped", "ablation"),
+    ):
+        x = sub.add_parser(name, help=desc)
+        x.add_argument("--split", choices=("dev",), default="dev", help="dev only: never run on test")
+        x.add_argument("--out", type=Path, default=None, help=f"default: <data>/features/{default}/")
 
     args = ap.parse_args()
     model_path = getattr(args, "model", None) or args.data / "models" / f"{model.MODEL_NAME}.json"
@@ -74,6 +83,10 @@ def main() -> None:
     elif args.cmd == "errors":
         stage = Path(args.stage) if Path(args.stage).is_absolute() else args.data / args.stage
         apply.errors(args.data, stage, load_splits(args.splits)[args.split], args.out or stage / f"errors_{args.split}.csv")
+    elif args.cmd == "tune":
+        tuning.tune(args.data, load_splits(args.splits)[args.split], args.out or args.data / "features" / "tuning")
+    elif args.cmd == "ablate":
+        tuning.ablate(args.data, load_splits(args.splits)[args.split], args.out or args.data / "features" / "ablation")
 
 
 if __name__ == "__main__":

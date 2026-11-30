@@ -7,7 +7,19 @@ import pytest
 
 from src.benchmark.figures import load_predictions
 from src.filtering import apply
-from src.filtering.model import CATEGORIES, MODEL_FEATURES, CategoryModel, Model, company, cv_folds, decide, fit
+from src.filtering.model import (
+    CATEGORIES,
+    MODEL_FEATURES,
+    THRESHOLDS,
+    CategoryModel,
+    Model,
+    company,
+    content_hash,
+    cv_folds,
+    cv_groups,
+    decide,
+    fit,
+)
 from tests.test_filtering_features import H, W, png_uri, picture, text
 
 MIN = {c: 0.5 for c in CATEGORIES}
@@ -23,8 +35,10 @@ MARGIN = {c: 0.2 for c in CATEGORIES}
         ({"header_footer": 0.9, "logo": 0.6, "other": 0.0, "decorative": 0.0}, ("remove", "header_footer")),
         ({"header_footer": 0.5, "logo": 0.3, "other": 0.0, "decorative": 0.0}, ("remove", "header_footer")),  # both edges
         ({"header_footer": 0.4, "logo": 0.1, "other": 0.0, "decorative": 0.0}, ("keep", "header_footer")),  # under min_conf
-        ({"header_footer": 0.9, "logo": 0.8, "other": 0.0, "decorative": 0.0}, ("pass_on", "header_footer")),  # margin too small
-        ({"header_footer": 0.0, "logo": 0.0, "other": 0.55, "decorative": 0.5}, ("pass_on", "other")),
+        ({"header_footer": 0.9, "logo": 0.8, "other": 0.0, "decorative": 0.0}, ("remove", "header_footer")),  # both confident
+        ({"header_footer": 0.6, "logo": 0.45, "other": 0.0, "decorative": 0.0}, ("pass_on", "header_footer")),  # close, runner-up unsure
+        ({"header_footer": 0.0, "logo": 0.0, "other": 0.55, "decorative": 0.5}, ("remove", "other")),  # runner-up at min_conf
+        ({"header_footer": 0.0, "logo": 0.0, "other": 0.55, "decorative": 0.49}, ("pass_on", "other")),
     ],
 )
 def test_decide(p, expected):
@@ -57,7 +71,25 @@ def test_model_json_round_trip_matches_sklearn(tmp_path: Path):
     s = StandardScaler().fit(x)
     lr = LogisticRegression(C=1.0, class_weight="balanced", max_iter=1000).fit(s.transform(x), [lab == "header_footer" for lab in labels])
     assert loaded.proba(rows)["header_footer"] == pytest.approx(lr.predict_proba(s.transform(x))[:, 1])
-    assert (loaded.min_conf, loaded.margin, loaded.keep_below) == (MIN, MARGIN, 0.5)
+    assert (loaded.min_conf, loaded.margin, loaded.keep_below) == (THRESHOLDS["min_conf"], THRESHOLDS["margin"], THRESHOLDS["keep_below"])
+    assert json.loads((tmp_path / "m.json").read_text())["thresholds"] == THRESHOLDS
+
+
+def test_cv_groups_merge_companies_with_identical_documents():
+    docs = ["001_A_x", "002_B_x", "003_C_x", "003_C_y", "004_D_x"]
+    content = {"001_A_x": "h1", "002_B_x": "h2", "003_C_x": "h1", "003_C_y": "h3", "004_D_x": "h2"}
+    groups = cv_groups(docs, content)
+    assert groups == {"001+003": ["001_A_x", "003_C_x", "003_C_y"], "002+004": ["002_B_x", "004_D_x"]}
+    for train_docs, held in cv_folds(docs, content):
+        assert {content[d] for d in held}.isdisjoint(content[d] for d in train_docs)
+        assert {company(d) for d in held}.isdisjoint(company(d) for d in train_docs)
+    assert len(cv_groups(docs)) == 4  # no content: one group per company
+
+
+def test_content_hash_is_the_text_of_the_text_items():
+    a, b = doc_json("same"), doc_json("same")
+    b["pictures"] = []
+    assert content_hash(a) == content_hash(b) != content_hash(doc_json("other"))
 
 
 def test_cv_folds_never_put_a_company_on_both_sides():
@@ -75,8 +107,8 @@ def test_cv_folds_never_put_a_company_on_both_sides():
 # ---------- output (figures) ----------
 
 
-def doc_json() -> dict:
-    """2 pages. Page 1: a header picture and a captioned figure; page 2: a picture."""
+def doc_json(caption: str = "t") -> dict:
+    """2 pages. Page 1: a header picture and a captioned figure; page 2: a picture. caption: the caption's text."""
     uri = png_uri(0.3)
     pictures = [
         picture(0, 1, (30, 20, 130, 60), uri),
@@ -87,6 +119,7 @@ def doc_json() -> dict:
         p.update({"content_layer": "body", "annotations": []})
     texts = [text(0, 1, (100, 610, 500, 630), "caption")]
     texts[0]["content_layer"] = "body"
+    texts[0]["text"] = caption
     pages = {str(p): {"size": {"width": W, "height": H}, "page_no": p} for p in (1, 2)}
     return {"schema_name": "DoclingDocument", "pictures": pictures, "texts": texts, "pages": pages}
 
@@ -152,7 +185,7 @@ def test_removed_picture_format_and_provenance(data: Path):
 
 
 def test_pass_on_stays_in_body_with_an_annotation(data: Path):
-    out = run(data, model(header_footer=on_page1(0.9), logo=on_page1(0.8)))
+    out = run(data, model(header_footer=on_page1(0.6), logo=on_page1(0.45)))
     res = json.loads((out / "d.json").read_text())
     p0 = res["pictures"][0]
     assert p0["content_layer"] == "body" and p0["captions"] == []
@@ -175,7 +208,7 @@ def test_cv_trains_each_fold_without_the_held_out_company(tmp_path: Path, monkey
     ann = tmp_path / "03_manual_refined" / "annotations"
     ann.mkdir(parents=True)
     for d in docs:
-        (tmp_path / "01_raw_docling" / f"{d}.json").write_text(json.dumps(doc_json(), indent=2))
+        (tmp_path / "01_raw_docling" / f"{d}.json").write_text(json.dumps(doc_json(d), indent=2))
         (ann / f"{d}.json").write_text(json.dumps({"pictures": {"#/pictures/0": {"furniture": "header_footer"}}}))
     seen = []
 
