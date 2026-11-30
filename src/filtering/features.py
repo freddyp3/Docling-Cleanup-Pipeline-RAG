@@ -59,6 +59,21 @@ REAL_CAPTION = re.compile(
 )
 KEYWORDS = "kw_*"  # placeholder in CATEGORY_FEATURES for the per-keyword columns
 
+# --- pair thresholds: each part's best single cutoff on dev, unrounded as in the analyze cuts CSVs
+# ---
+LOGO_PAGE_FRAC = 0.05747  # page_frac <= : near the start of the doc
+LOGO_AREA = 0.078322  # area <= : small
+LOGO_REPEAT_BOX = 0.0781  # repeat_box_share <= : doesn't repeat
+OTHER_EDGE = 0.1476  # edge_dist >= : away from the top/bottom edge
+OTHER_GREY = 0.9768  # grey_share >= : no colour
+OTHER_AREA = 0.0446  # area <= : small
+OTHER_REPEAT_HASH = 0.025  # repeat_hash_share <= : doesn't repeat
+DECO_WIDTH = 0.467156  # width >= : wide
+DECO_AREA = 0.148482  # area >= : big
+DECO_PAGE_FRAC = 0.0277  # page_frac <= : near the start of the doc
+DECO_REPEAT_BOX = 0.0  # repeat_box_share == : not in the same box on any other page
+PAIR_DECIMALS = 4  # pair rules compare values rounded as in the CSV the cutoffs were measured on (e.g. 0.078125 -> 0.0781)
+
 
 def whole_words(pattern: str) -> re.Pattern:
     """Matches the pattern only as whole words, any case: "dated" doesn't match inside "Updated"."""
@@ -91,6 +106,8 @@ CATEGORY_FEATURES: dict[str, list[str]] = {
         "repeat_hash_share", "repeat_box_share",
         "n_colours",
         "has_caption", "n_texts_page", "n_possible_logos", KEYWORDS, "page1_and_keyword",
+        "pair_l1_early_norepeat", "pair_l2_small_nocap_norepeat", "pair_l4_early_small_nocap",
+        "pair_l5_early_norepeat_small", "pair_l8_prepfor_small_norepeat",
     ],
     "other": [
         "page_frac", "edge_dist",
@@ -98,6 +115,8 @@ CATEGORY_FEATURES: dict[str, list[str]] = {
         "grey_share", "white_share",
         "repeat_hash_share", "n_possible_signatures",
         *[f"sig_{k}" for k in SIGNOFF_KEYWORDS], "caption_signoff", "near_credentials", "signoff_header", "n_texts_page",
+        "pair_o1_body_grey", "pair_o5_creds_small", "pair_o6_grey_norepeat", "pair_o7_body_creds",
+        "pair_o9_body_grey_small", "pair_o10_grey_signoff",
     ],
     "decorative": [
         "on_page1", "on_last_page", "page_frac",
@@ -105,6 +124,8 @@ CATEGORY_FEATURES: dict[str, list[str]] = {
         "n_colours",
         "repeat_hash_share", "repeat_box_share",
         "real_caption", "n_texts_page", "n_possible_logos", KEYWORDS,
+        "pair_d1_page1_big", "pair_d2_page1_wide", "pair_d3_coverback_big", "pair_d4_coverback_wide",
+        "pair_d7_big_norepeat_nocap", "pair_d8_early_wide_norepeat", "pair_d11_coverback_wide_norepeat",
     ],
 }  # fmt: skip
 ID_COLUMNS = ["doc", "ref", "page", "n_pages", "label"]
@@ -323,6 +344,43 @@ def decorative_features(pic: Pic) -> dict:
     return {"real_caption": int(bool(REAL_CAPTION.search(pic.caption_text)))}
 
 
+def pair_features(row: dict) -> dict:
+    """The chosen pairs as 0/1 columns, from the row's already-computed columns.
+
+    Logistic regression adds features, it can't learn "A AND B"; these give it the ANDs.
+    A missing keyword column (no "Prepared for" in the keyword list) counts as 0. Values are rounded to
+    PAIR_DECIMALS first, as in the feature dump the thresholds were picked on.
+    """
+    r = {k: round(v, PAIR_DECIMALS) if isinstance(v, float) else v for k, v in row.items()}
+    early, small, norepeat = r["page_frac"] <= LOGO_PAGE_FRAC, r["area"] <= LOGO_AREA, r["repeat_box_share"] <= LOGO_REPEAT_BOX
+    nocap = r["has_caption"] == 0
+    body, grey = r["edge_dist"] >= OTHER_EDGE, r["grey_share"] >= OTHER_GREY
+    creds, o_small = bool(r["near_credentials"]), r["area"] <= OTHER_AREA
+    coverback = bool(r["on_page1"] or r["on_last_page"])
+    wide, big, d_norepeat = r["width"] >= DECO_WIDTH, r["area"] >= DECO_AREA, r["repeat_box_share"] == DECO_REPEAT_BOX
+    pairs = {
+        "pair_l1_early_norepeat": early and norepeat,
+        "pair_l2_small_nocap_norepeat": small and nocap and norepeat,
+        "pair_l4_early_small_nocap": early and small and nocap,
+        "pair_l5_early_norepeat_small": early and norepeat and small,
+        "pair_l8_prepfor_small_norepeat": bool(r.get("kw_prepared_for", 0)) and small and norepeat,
+        "pair_o1_body_grey": body and grey,
+        "pair_o5_creds_small": creds and o_small,
+        "pair_o6_grey_norepeat": grey and r["repeat_hash_share"] <= OTHER_REPEAT_HASH,
+        "pair_o7_body_creds": body and creds,
+        "pair_o9_body_grey_small": body and grey and o_small,
+        "pair_o10_grey_signoff": grey and bool(r["signoff_header"] or r["near_credentials"]),
+        "pair_d1_page1_big": bool(r["on_page1"]) and big,
+        "pair_d2_page1_wide": bool(r["on_page1"]) and wide,
+        "pair_d3_coverback_big": coverback and big,
+        "pair_d4_coverback_wide": coverback and wide,
+        "pair_d7_big_norepeat_nocap": big and d_norepeat and r["real_caption"] == 0,
+        "pair_d8_early_wide_norepeat": r["page_frac"] <= DECO_PAGE_FRAC and wide and d_norepeat,
+        "pair_d11_coverback_wide_norepeat": coverback and wide and d_norepeat,
+    }
+    return {k: int(v) for k, v in pairs.items()}
+
+
 def doc_rows(stem: str, doc: dict, labels: dict[str, str], keywords: list[str] | None = None) -> list[dict]:
     pics = load_pictures(doc)
     texts = load_texts(doc)
@@ -340,6 +398,7 @@ def doc_rows(stem: str, doc: dict, labels: dict[str, str], keywords: list[str] |
         row.update(keyword_features(pic, page_texts, kw_cols))
         row.update(other_features(pic, page_texts))
         row.update(decorative_features(pic))
+        row.update(pair_features(row))
         rows.append(row)
     return rows
 

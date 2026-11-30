@@ -2,6 +2,9 @@
 
 python -m src.filtering features [--split dev|test|all] [--out CSV]
 python -m src.filtering analyze --category header_footer|logo|other|decorative|all [--features CSV] [--out DIR]
+python -m src.filtering train --split dev [--model PATH]
+python -m src.filtering figures --split dev|test|all [--input DIR] [--out DIR] [--cv company] [--model PATH]
+python -m src.filtering errors --stage DIR --split dev [--out CSV]
 
 Common options: --data DIR (default benchmark_data), --splits FILE (default splits.json).
 """
@@ -13,6 +16,7 @@ from pathlib import Path
 
 from src.benchmark.figures import load_splits
 
+from . import apply, model
 from .analysis import run as run_analysis
 from .features import CATEGORY_FEATURES, dump
 
@@ -29,8 +33,22 @@ def main() -> None:
     a.add_argument("--category", choices=(*CATEGORY_FEATURES, "all"), required=True)
     a.add_argument("--features", type=Path, default=None, help="default: <data>/features/dev_features.csv")
     a.add_argument("--out", type=Path, default=None, help="default: <data>/features/analysis/")
+    t = sub.add_parser("train", help="fit the per-category models on a split, write the model JSON")
+    t.add_argument("--split", choices=("dev",), default="dev", help="models are trained on dev only")
+    t.add_argument("--model", type=Path, default=None, help="default: <data>/models/filter_v1.json")
+    g = sub.add_parser("figures", help="apply the models: one DoclingDocument JSON per doc")
+    g.add_argument("--split", choices=("dev", "test", "all"), default="dev")
+    g.add_argument("--input", default="01_raw_docling", help="stage folder under --data to read and copy")
+    g.add_argument("--out", type=Path, default=None, help="default: <data>/04_filter_v1")
+    g.add_argument("--cv", choices=("company",), default=None, help="dev only: leave-one-company-out predictions")
+    g.add_argument("--model", type=Path, default=None, help="default: <data>/models/filter_v1.json")
+    e = sub.add_parser("errors", help="every FP, FN and wrong category of a stage, as a CSV")
+    e.add_argument("--stage", required=True, help="stage folder, relative to --data or absolute")
+    e.add_argument("--split", choices=("dev", "test", "all"), default="dev")
+    e.add_argument("--out", type=Path, default=None, help="default: <stage>/errors_<split>.csv")
 
     args = ap.parse_args()
+    model_path = getattr(args, "model", None) or args.data / "models" / f"{model.MODEL_NAME}.json"
     if args.cmd == "features":
         docs = load_splits(args.splits)[args.split]
         dump(args.data, docs, args.out or args.data / "features" / f"{args.split}_features.csv")
@@ -42,6 +60,20 @@ def main() -> None:
                 cat,
                 args.out or args.data / "features" / "analysis",
             )
+    elif args.cmd == "train":
+        model.train(args.data, load_splits(args.splits)[args.split], model_path)
+    elif args.cmd == "figures":
+        if args.cv and args.split != "dev":
+            ap.error("--cv is for the dev split only")
+        if args.cv and args.model:
+            ap.error("--model can't be used with --cv: cross-validation trains its own fold models")
+        apply.figures(
+            args.data, args.split, load_splits(args.splits)[args.split], args.input,
+            args.out or args.data / "04_filter_v1", model_path, args.cv,
+        )  # fmt: skip
+    elif args.cmd == "errors":
+        stage = Path(args.stage) if Path(args.stage).is_absolute() else args.data / args.stage
+        apply.errors(args.data, stage, load_splits(args.splits)[args.split], args.out or stage / f"errors_{args.split}.csv")
 
 
 if __name__ == "__main__":

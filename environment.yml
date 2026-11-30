@@ -9,6 +9,8 @@ dependencies:
   - pandas=3.0
   - pillow>=11
   - pytest
+  - scikit-learn>=1.5
+  - scipy
   - pip=26
   - pip:
     #- packages only available through pip here
