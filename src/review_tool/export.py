@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import unicodedata
 from collections import Counter
 from pathlib import Path
 
@@ -16,11 +17,18 @@ from .cache import doc_stems
 CLASSIFICATION_PROVENANCE = "03_manual_refined"
 
 
+def nfc(name: str) -> str:
+    """Doc names with accents can be stored decomposed (NFD) in one folder and composed (NFC) in
+    another, so names are compared in NFC."""
+    return unicodedata.normalize("NFC", name)
+
+
 def load_annotations(out_dir: Path) -> dict[str, dict[str, dict]]:
+    """{doc name in NFC: decisions}"""
     ann_dir = out_dir / "annotations"
     if not ann_dir.is_dir():
         return {}
-    return {f.stem: json.loads(f.read_text())["pictures"] for f in sorted(ann_dir.glob("*.json"))}
+    return {nfc(f.stem): json.loads(f.read_text())["pictures"] for f in sorted(ann_dir.glob("*.json"))}
 
 
 def apply_decisions(doc: dict, decisions: dict[str, dict]) -> dict:
@@ -85,10 +93,10 @@ def export_docling(data_dir: Path, include_unreviewed: bool = False, log=print) 
     target.mkdir(parents=True, exist_ok=True)
     n = 0
     for stem in doc_stems(data_dir):
-        if stem not in annotations and not include_unreviewed:
+        if nfc(stem) not in annotations and not include_unreviewed:
             continue
         doc = json.loads((data_dir / "02_post_processed" / f"{stem}.json").read_text())
-        apply_decisions(doc, annotations.get(stem, {}))
+        apply_decisions(doc, annotations.get(nfc(stem), {}))
         (target / f"{stem}.json").write_text(json.dumps(doc))
         n += 1
         log(f"[export] {stem}")
@@ -117,7 +125,7 @@ def write_diff(data_dir: Path, log=print) -> Path:
     sections: list[str] = []
 
     for stem in doc_stems(data_dir):
-        decisions = annotations.get(stem)
+        decisions = annotations.get(nfc(stem))
         if not decisions:
             continue
         doc = json.loads((data_dir / "02_post_processed" / f"{stem}.json").read_text())
