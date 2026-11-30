@@ -1,18 +1,14 @@
 import argparse
 from pathlib import Path
 
-from . import figures
+from . import captions, figures
 
 REPO = Path(__file__).resolve().parents[2]
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(prog="python -m src.benchmark")
-    sub = ap.add_subparsers(dest="cmd", required=True)
-
-    fig = sub.add_parser("figures", help="figure filtering: precision / recall / F1 / accuracy on removed figures")
-    fig.add_argument("--split", choices=["dev", "test", "all"], default="dev")
-    fig.add_argument(
+def add_common_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--split", choices=["dev", "test", "all"], default="dev")
+    p.add_argument(
         "--stage",
         action="append",
         dest="stages",
@@ -20,21 +16,28 @@ def main() -> None:
         help="stage folder of DoclingDocument JSONs, relative to --data or absolute; repeatable "
         f"(default: {' '.join(figures.DEFAULT_STAGES)})",
     )
-    fig.add_argument("--data", type=Path, default=REPO / "benchmark_data")
-    fig.add_argument("--splits", type=Path, default=REPO / "splits.json")
-    fig.add_argument("--gt", type=Path, default=None, help="annotations folder (default: <data>/03_manual_refined/annotations)")
-    fig.add_argument("--out", type=Path, default=None, help="CSV folder (default: <data>/benchmark_results)")
+    p.add_argument("--data", type=Path, default=REPO / "benchmark_data")
+    p.add_argument("--splits", type=Path, default=REPO / "splits.json")
+    p.add_argument("--gt", type=Path, default=None, help="annotations folder (default: <data>/03_manual_refined/annotations)")
+    p.add_argument("--out", type=Path, default=None, help="CSV folder (default: <data>/benchmark_results)")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(prog="python -m src.benchmark")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    add_common_args(sub.add_parser("figures", help="figure filtering: precision / recall / F1 / accuracy on removed figures"))
+    add_common_args(sub.add_parser("captions", help="caption assignment: correct / wrong / missing / extra / correct_none, accuracy"))
 
     args = ap.parse_args()
-    if args.cmd == "figures":
-        figures.run(
-            data_dir=args.data,
-            splits_path=args.splits,
-            split=args.split,
-            stages=args.stages or list(figures.DEFAULT_STAGES),
-            out_dir=args.out or args.data / "benchmark_results",
-            gt_dir=args.gt,
-        )
+    module = {"figures": figures, "captions": captions}[args.cmd]
+    module.run(
+        data_dir=args.data,
+        splits_path=args.splits,
+        split=args.split,
+        stages=args.stages or list(module.DEFAULT_STAGES),
+        out_dir=args.out or args.data / "benchmark_results",
+        gt_dir=args.gt,
+    )
 
 
 if __name__ == "__main__":
