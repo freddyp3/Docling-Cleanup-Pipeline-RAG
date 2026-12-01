@@ -8,6 +8,8 @@ saved in 03_manual_refined/tables/<doc>.json, the benchmark's ground truth:
                 "source": "manual", "updated", "note", "suggestion": {"merge", "sure", "why", "source"}}]}
 
 "suggestion" is a pre-label (scripts/make_table_labels.py --labels); it is shown, never saved as a decision.
+scripts/flag_table_pairs.py adds "rule" to every pair, decides the pairs where the rule and a sure
+suggestion agree (source "auto"), and gives the others a "flag" with the reason.
 A slim per-doc cache (.review_cache/tables/<doc>.json) keeps what the tab shows, so 02 is read once.
 """
 
@@ -134,6 +136,8 @@ class TableReview:
                     "page_b": p["page_b"],
                     "split": self.split.get(nfc(doc), ""),
                     "merge": s.get("merge"),
+                    "source": s.get("source"),
+                    "flag": s.get("flag"),
                     "note": s.get("note", ""),
                     "suggestion": s.get("suggestion"),
                 })
@@ -155,6 +159,9 @@ class TableReview:
                 if ref not in (p["a"], p["b"]) and any(pr["page"] in (p["page_a"], p["page_b"]) for pr in t["provs"])
             },
             "merge": s.get("merge"),
+            "source": s.get("source"),
+            "flag": s.get("flag"),
+            "rule": s.get("rule"),
             "note": s.get("note", ""),
             "suggestion": s.get("suggestion"),
         }

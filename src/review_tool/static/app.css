@@ -149,3 +149,4 @@ main.tables #pg-prev, main.tables #pg-next { display: none; }
 .suggest { margin: 8px 0; padding: 6px 8px; border: 1px dashed var(--border); border-radius: 5px; }
 table.cells { border-collapse: collapse; font-size: 11px; margin: 2px 0 6px; width: 100%; table-layout: fixed; }
 table.cells td { border: 1px solid var(--border); padding: 1px 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.suggest.flag { border-color: var(--warn); color: var(--warn); }
