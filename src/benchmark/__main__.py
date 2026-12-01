@@ -1,7 +1,7 @@
 import argparse
 from pathlib import Path
 
-from . import captions, figures
+from . import captions, figures, tables
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -18,7 +18,7 @@ def add_common_args(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument("--data", type=Path, default=REPO / "benchmark_data")
     p.add_argument("--splits", type=Path, default=REPO / "splits.json")
-    p.add_argument("--gt", type=Path, default=None, help="annotations folder (default: <data>/03_manual_refined/annotations)")
+    p.add_argument("--gt", type=Path, default=None, help="ground-truth folder (default: <data>/03_manual_refined/annotations; tables: <data>/03_manual_refined/tables)")
     p.add_argument("--out", type=Path, default=None, help="CSV folder (default: <data>/benchmark_results)")
 
 
@@ -28,8 +28,10 @@ def main() -> None:
     add_common_args(sub.add_parser("figures", help="figure filtering: precision / recall / F1 / accuracy on removed figures"))
     add_common_args(sub.add_parser("captions", help="caption assignment: correct / wrong / missing / extra / correct_none, accuracy"))
 
+    add_common_args(sub.add_parser("tables", help="table merging: precision / recall / F1 on merge pairs, chain accuracy"))
+
     args = ap.parse_args()
-    module = {"figures": figures, "captions": captions}[args.cmd]
+    module = {"figures": figures, "captions": captions, "tables": tables}[args.cmd]
     module.run(
         data_dir=args.data,
         splits_path=args.splits,

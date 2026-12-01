@@ -1,0 +1,180 @@
+import csv
+import json
+from pathlib import Path
+
+import pytest
+
+from src.benchmark.tables import candidate_pairs, chains, iou, run
+
+H = 800.0
+
+
+def prov(page: int, top: float, bottom: float, left: float = 50, right: float = 550) -> dict:
+    # BOTTOMLEFT origin, as Docling writes table provs
+    return {"page_no": page, "bbox": {"l": left, "t": H - top, "r": right, "b": H - bottom, "coord_origin": "BOTTOMLEFT"}}
+
+
+def table(i: int, *provs: dict, layer: str = "body") -> dict:
+    return {"self_ref": f"#/tables/{i}", "label": "table", "content_layer": layer, "prov": list(provs), "children": []}
+
+
+def text(i: int, page: int, layer: str = "body") -> dict:
+    return {"self_ref": f"#/texts/{i}", "label": "text", "content_layer": layer, "prov": [prov(page, 10, 20)],
+            "children": [], "text": "x"}
+
+
+def document(tables: list[dict], texts: list[dict] = (), order: list[str] | None = None, pages: int = 6) -> dict:
+    items = [*tables, *texts]
+    order = order or [it["self_ref"] for it in items]
+    return {
+        "body": {"children": [{"$ref": r} for r in order]},
+        "texts": list(texts),
+        "tables": tables,
+        "pictures": [],
+        "groups": [],
+        "pages": {str(p): {"size": {"width": 600.0, "height": H}, "page_no": p} for p in range(1, pages + 1)},
+    }
+
+
+# 02: t0 p1 | t1 p2, t2 p3 (a 3-page table) | t3 p4 alone | t4 p5 + t5 p6 (a 2-page table)
+BASE_TABLES = [
+    table(0, prov(1, 500, 780)),
+    table(1, prov(2, 40, 780)),
+    table(2, prov(3, 40, 300)),
+    table(3, prov(4, 100, 200)),
+    table(4, prov(5, 600, 780)),
+    table(5, prov(6, 40, 200)),
+]
+GT_PAIRS = [  # every candidate pair of the base doc, labelled
+    ("#/tables/0", "#/tables/1", True),
+    ("#/tables/1", "#/tables/2", True),
+    ("#/tables/2", "#/tables/3", False),
+    ("#/tables/3", "#/tables/4", False),
+    ("#/tables/4", "#/tables/5", True),
+]
+
+
+def write(data: Path, stage: str, doc: str, d: dict) -> None:
+    (data / stage).mkdir(parents=True, exist_ok=True)
+    (data / stage / f"{doc}.json").write_text(json.dumps(d))
+
+
+def write_gt(data: Path, doc: str, pairs) -> None:
+    d = data / "03_manual_refined" / "tables"
+    d.mkdir(parents=True, exist_ok=True)
+    rows = [{"a": a, "b": b, "merge": m} for a, b, m in pairs]
+    (d / f"{doc}.json").write_text(json.dumps({"doc": doc, "base": "02_post_processed", "pairs": rows}))
+
+
+@pytest.fixture
+def data(tmp_path: Path) -> Path:
+    base = document(BASE_TABLES)
+    for stage in ("01_raw_docling", "02_post_processed"):
+        write(tmp_path, stage, "d1", base)
+    write_gt(tmp_path, "d1", GT_PAIRS)
+
+    # method: merges t0+t1 (right) but not t2 (chain 0-1-2 not exact), merges t3+t4 (wrong),
+    # leaves t5 alone (misses 4-5). Provs are slightly shifted to test IoU matching.
+    merged = [
+        table(0, prov(1, 502, 778), prov(2, 42, 778)),
+        table(1, prov(3, 40, 300)),
+        table(2, prov(4, 100, 200), prov(5, 600, 780)),
+        table(3, prov(6, 40, 200)),
+    ]
+    write(tmp_path, "method", "d1", document(merged))
+    # perfect method
+    perfect = [
+        table(0, prov(1, 500, 780), prov(2, 40, 780), prov(3, 40, 300)),
+        table(1, prov(4, 100, 200)),
+        table(2, prov(5, 600, 780), prov(6, 40, 200)),
+    ]
+    write(tmp_path, "perfect", "d1", document(perfect))
+    (tmp_path / "splits.json").write_text(json.dumps({"dev": ["d1"], "test": []}))
+    return tmp_path
+
+
+def go(data: Path, stages):
+    return run(data, data / "splits.json", "dev", list(stages), data / "out", log=lambda *_: None)
+
+
+def test_candidate_pairs_follow_reading_order_and_adjacent_pages():
+    t = [table(0, prov(1, 500, 780)), table(1, prov(2, 40, 300)), table(2, prov(4, 40, 300)),
+         table(3, prov(5, 40, 300), layer="furniture"), table(4, prov(5, 400, 500))]
+    d = document(t, [text(0, 2)], order=["#/tables/0", "#/texts/0", "#/tables/1", "#/tables/2", "#/tables/3", "#/tables/4"])
+    pairs = [(p["a"], p["b"]) for p in candidate_pairs(d)]
+    # 0->1 adjacent pages (text in between is still a candidate); 1->2 skips page 3; 2->4 skips furniture t3
+    assert pairs == [("#/tables/0", "#/tables/1"), ("#/tables/2", "#/tables/4")]
+
+
+def test_candidate_pairs_walk_into_groups():
+    t = [table(0, prov(1, 500, 780)), table(1, prov(2, 40, 300))]
+    d = document(t, order=["#/groups/0"])
+    d["groups"] = [{"self_ref": "#/groups/0", "children": [{"$ref": "#/tables/0"}, {"$ref": "#/tables/1"}],
+                    "content_layer": "body"}]
+    assert [(p["a"], p["b"]) for p in candidate_pairs(d)] == [("#/tables/0", "#/tables/1")]
+
+
+def test_chains():
+    got = chains({("a", "b"), ("b", "c"), ("x", "y")})
+    assert sorted(map(sorted, got)) == [["a", "b", "c"], ["x", "y"]]
+
+
+def test_iou():
+    assert iou((0, 0, 10, 10), (0, 0, 10, 10)) == 1
+    assert iou((0, 0, 10, 10), (20, 20, 30, 30)) == 0
+    assert iou((0, 0, 10, 10), (5, 0, 15, 10)) == pytest.approx(1 / 3)
+
+
+def test_baselines_predict_nothing(data):
+    raw, post = go(data, ["01_raw_docling", "02_post_processed"])
+    for r in (raw, post):
+        c, m = r.overall, r.overall.metrics()
+        assert (c.tp, c.fp, c.fn) == (0, 0, 3)
+        assert m["precision"] is None and m["recall"] == 0 and m["f1"] == 0
+        assert (c.chains, c.chains_exact) == (2, 0)
+
+
+def test_method_pairs_and_chains(data):
+    (r,) = go(data, ["method"])
+    c, m = r.overall, r.overall.metrics()
+    assert (c.tp, c.fp, c.fn) == (1, 1, 2)
+    assert m["precision"] == 0.5 and m["recall"] == pytest.approx(1 / 3)
+    assert (c.chains, c.chains_exact) == (2, 0)
+    outcomes = {(a, b): o for _, a, b, o in r.pairs}
+    assert outcomes[("#/tables/0", "#/tables/1")] == "tp"
+    assert outcomes[("#/tables/3", "#/tables/4")] == "fp"
+    assert outcomes[("#/tables/4", "#/tables/5")] == "fn"
+
+
+def test_perfect_method(data):
+    (r,) = go(data, ["perfect"])
+    m = r.overall.metrics()
+    assert m["precision"] == m["recall"] == m["f1"] == m["chain_accuracy"] == 1
+
+
+def test_csvs(data):
+    go(data, ["02_post_processed", "method"])
+    rows = list(csv.DictReader((data / "out" / "tables_dev_summary.csv").open()))
+    assert [r["stage"] for r in rows] == ["02_post_processed", "method"]
+    assert rows[1]["tp"] == "1" and rows[1]["chains"] == "2"
+    by_pair = list(csv.DictReader((data / "out" / "tables_dev_by_pair.csv").open()))
+    assert len([r for r in by_pair if r["stage"] == "method"]) == 4  # 3 gold pairs + 1 fp
+    assert (data / "out" / "tables_dev_by_doc.csv").exists()
+
+
+def test_unmatched_prov_stops(data):
+    write(data, "bad", "d1", document([table(0, prov(1, 10, 20, 0, 5), prov(2, 40, 780))]))
+    with pytest.raises(SystemExit, match="matches no"):
+        go(data, ["bad"])
+
+
+def test_undecided_pair_stops(data):
+    write_gt(data, "d1", [("#/tables/0", "#/tables/1", None)])
+    with pytest.raises(SystemExit, match="no merge decision"):
+        go(data, ["02_post_processed"])
+
+
+def test_unknown_table_stops(data):
+    write_gt(data, "d1", [("#/tables/0", "#/tables/9", True)])
+    with pytest.raises(SystemExit, match="not in 02_post_processed"):
+        go(data, ["02_post_processed"])
