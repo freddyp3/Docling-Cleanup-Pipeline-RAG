@@ -742,7 +742,7 @@ TABS.tables = {
     const docs = [...new Set(this.pairs.map((p) => p.doc))];
     renderFilters([
       { key: "split", label: "Split", options: [["all", "All"], ["dev", "Dev"], ["test", "Test"]] },
-      { key: "status", label: "Status", options: [["undecided", "To review (flagged)"], ["manual", "Decided by you"], ["auto", "Auto-decided"], ["merge", "Merge"], ["separate", "Separate"], ["all", "All"]] },
+      { key: "status", label: "Status", options: [["undecided", "To review (flagged)"], ["manual", "Decided by you"], ["auto", "Auto-decided"], ["toc", "Table of contents"], ["merge", "Merge"], ["separate", "Separate"], ["all", "All"]] },
       { key: "suggestion", label: "Suggestion", options: [["any", "Any"], ["merge", "Merge"], ["separate", "Separate"], ["unsure", "Unsure"], ["disagree", "Disagrees with you"]] },
       { key: "doc", label: "Document", options: [["", "All docs"], ...docs.map((d) => [d, shortDoc(d)])] },
     ]);
@@ -758,6 +758,7 @@ TABS.tables = {
       if (f.status === "undecided" && decided) return false;
       if (f.status === "manual" && p.source !== "manual") return false;
       if (f.status === "auto" && p.source !== "auto") return false;
+      if (f.status === "toc" && !p.toc) return false;
       if (f.status === "merge" && p.merge !== true) return false;
       if (f.status === "separate" && p.merge !== false) return false;
       const s = p.suggestion;
@@ -777,7 +778,7 @@ TABS.tables = {
     const dec = typeof p.merge === "boolean" ? ` <span class="badge done">${yesNo(p.merge)}${p.source === "auto" ? " (auto)" : ""}</span>` : "";
     const s = p.suggestion ? ` · suggests ${yesNo(p.suggestion.merge)}${p.suggestion.sure ? "" : " (unsure)"}` : "";
     return `<div class="noimg">p. ${p.page_a}→${p.page_b}</div><div class="meta"><div>${esc(shortDoc(p.doc))}</div>
-      <div class="sub">${esc(p.split)} · ${esc(p.a.replace("#/tables/", "t"))}→${esc(p.b.replace("#/tables/", "t"))}${esc(s)}${dec}</div></div>`;
+      <div class="sub">${esc(p.split)} · ${esc(p.a.replace("#/tables/", "t"))}→${esc(p.b.replace("#/tables/", "t"))}${esc(s)}${p.toc ? ' <span class="badge">contents</span>' : ""}${dec}</div></div>`;
   },
   empty() {
     $("detail-pane").innerHTML = `<p class="hint">Nothing here with these filters.</p>`;
@@ -793,7 +794,9 @@ TABS.tables = {
     $("detail-pane").innerHTML = `
       <h2>${esc(shortDoc(d.doc))} · p. ${d.page_a} → ${d.page_b}</h2>
       <div class="sub">${esc(p.split)} · decision: <b>${yesNo(d.merge)}</b>${d.source ? ` (${esc(d.source)})` : ""}</div>
-      ${d.flag ? `<div class="suggest flag">Flagged: ${esc(d.flag)}</div>` : ""}
+      ${d.toc ? `<div class="hint">Both tables look like a table of contents / list of figures or tables.</div>` : ""}
+      ${d.auto_why && d.source === "auto" ? `<div class="hint">Auto-decided: ${esc(d.auto_why)}</div>` : ""}
+      ${d.flag && d.source !== "auto" ? `<div class="suggest flag">Flagged: ${esc(d.flag)}</div>` : ""}
       ${d.rule ? `<div class="suggest">Rule: <b>${d.rule.merge === null ? "unclear" : yesNo(d.rule.merge)}</b> <span class="hint">${esc(d.rule.why)}</span></div>` : ""}
       ${s ? `<div class="suggest">Suggestion: <b>${yesNo(s.merge)}</b>${s.sure ? "" : ' <span class="badge warn">unsure</span>'} <span class="hint">${esc(s.why || "")} (${esc(s.source || "")})</span></div>` : ""}
       <div class="actions">

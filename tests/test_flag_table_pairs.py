@@ -45,3 +45,18 @@ def test_flag():
     assert "suggestion says separate" in flag("merge", "x", {"merge": False, "sure": True})
     assert "unsure" in flag("separate", "x", {"merge": False, "sure": False})
     assert flag("unclear", "x", {"merge": True, "sure": True}).startswith("rule unclear")
+
+
+def grid_table(rows):
+    return {"data": {"grid": [[{"text": c} for c in r] for r in rows]}}
+
+
+def test_table_of_contents_detection():
+    toc = grid_table([["1.0", "SUMMARY .............", "1"], ["7.2", "Geology ............", "45"],
+                      ["Figure 4-1: Location map", "4-2"], ["Appendix A ..........", "xii"]])
+    assert flag_mod.is_toc(toc)
+    data = grid_table([["Hole", "From", "To", "Au"], ["DH-1", "12.0", "14.5", "3.2"], ["DH-2", "1.0", "2.0", "0.4"]])
+    assert not flag_mod.is_toc(data)
+    samples = grid_table([["S123 Prop 512345 5432100 17 2 3 45"], ["S124 Prop 512346 5432101 17 2 3 46"],
+                          ["S125 Prop 512347 5432102 17 2 3 47"]])
+    assert not flag_mod.is_toc(samples)

@@ -8,6 +8,10 @@ merge, separate or unclear (with a reason). Then:
   anything else (rule unclear, rule and suggestion disagree, suggestion unsure)
       -> left undecided, "flag" says why, for review in the Data tables tab
 
+Table of contents: if both A and B look like a table of contents (or list of figures / tables), the
+pair is decided from the suggestion whatever the rule says (source "auto", auto_why says so); the
+reviewer trusts the suggestions on these. Such pairs carry "toc": true.
+
 Manual decisions (source "manual") are never touched. Every pair gets "rule": {"merge", "why"}.
 
     python scripts/flag_table_pairs.py            # write
@@ -45,6 +49,12 @@ from src.benchmark.tables import BASE_STAGE, box, json_files, page_height, readi
 CONT = re.compile(r"\(\s*(?:cont(?:inued|'d|d|\.)?|ctnd\.?|suite)\s*\)|\bcontinued\b|\bcont'd\b|\bcont\.|\bctnd\b", re.I)
 TITLE = re.compile(r"^\s*(?:table|tableau|tab\.)\s*[\dA-Z]", re.I)
 NUM = re.compile(r"^\s*(?:table|tableau|tab\.)\s*([\dA-Z][\w.\-–]*)", re.I)
+PAGE = re.compile(r"^\(?[ivxlc]+\)?$|^\d{1,4}$|^[a-z]?\d{1,3}\s*[-–.]\s*\d{1,4}$|^[a-z]-?\d{1,3}$", re.I)
+LEADER = re.compile(r"\.{4,}|…{2,}|(\. ){3,}")
+ENTRY = re.compile(r"^\s*((figure|fig\.|table|tableau|appendix|photo|plate|map|section|chapter)\b|\d+(\.\d+)*\.?\s+[A-Za-zÀ-ÿ])", re.I)
+NUM_CELL = re.compile(r"^[\d.,\-–%<>()/ ]+$")
+NUM_TOKEN = re.compile(r"[\d.,\-–%()/]+")
+TOC_SHARE = 0.6
 REPEATED_PAGES = 3
 SHORT = 150
 PARAGRAPH = 120
@@ -57,6 +67,34 @@ def norm(s: str | None) -> str:
 def table_number(s: str) -> str | None:
     m = NUM.match(s or "")
     return m.group(1).strip(".:-–").lower() if m else None
+
+
+def toc_row(cells: list[str]) -> bool:
+    """A contents line: entry text (dot leaders, or "Figure 4-1 ..." / "7.2 Geology ...") ending in a
+    page number, with no other numeric cells and at most 3 numbers in all."""
+    row: list[str] = []
+    for c in (c.strip() for c in cells):
+        if c and (not row or row[-1] != c):  # Docling repeats spanning cells
+            row.append(c)
+    if not row:
+        return False
+    joined = " ".join(row)
+    tokens = LEADER.sub(" ", joined).rstrip(". ").split()
+    if not tokens or not PAGE.match(tokens[-1]):
+        return False
+    if not (LEADER.search(joined) or ENTRY.match(joined)):
+        return False
+    body = [c for c in row[:-1] if not re.fullmatch(r"[.…\s]+", c)]
+    numeric_cells = [c for c in body[1:] if NUM_CELL.match(c)]  # the first cell may be a section number
+    numbers = [w for w in tokens if NUM_TOKEN.fullmatch(w) and re.search(r"\d", w)]
+    return not numeric_cells and len(numbers) <= 3 and bool(re.search(r"[A-Za-zÀ-ÿ]{3,}", joined))
+
+
+def is_toc(table: dict) -> bool:
+    """At least 60% of the non-empty rows (3 or more) are contents lines."""
+    rows = [[c.get("text", "") for c in r] for r in (table.get("data", {}).get("grid") or [])]
+    rows = [r for r in rows if any(c.strip() for c in r)]
+    return len(rows) >= 3 and sum(toc_row(r) for r in rows) / len(rows) >= TOC_SHARE
 
 
 def pair_features(doc: dict, a: str, b: str, order: list[dict], pos: dict, texts: dict, repeated: set) -> dict:
@@ -150,15 +188,27 @@ def main() -> None:
             if t.get("prov"):
                 pages_of[norm(t.get("text"))].add(t["prov"][0]["page_no"])
         repeated = {k for k, v in pages_of.items() if k and len(v) >= REPEATED_PAGES}
+        tables = {t["self_ref"]: t for t in base["tables"]}
         for p in labels["pairs"]:
             ans, why = rule(pair_features(base, p["a"], p["b"], order, pos, texts, repeated))
             p["rule"] = {"merge": None if ans == "unclear" else ans == "merge", "why": why}
+            toc = is_toc(tables[p["a"]]) and is_toc(tables[p["b"]])
+            if toc:
+                p["toc"] = True
+            else:
+                p.pop("toc", None)
             if p.get("source") == "manual":
                 counts["manual (kept)"] += 1
                 continue
-            reason = flag(ans, why, p.get("suggestion"))
-            if reason is None:
-                p.update(merge=ans == "merge", source="auto")
+            sug = p.get("suggestion")
+            reason = flag(ans, why, sug)
+            p.pop("auto_why", None)
+            if toc and sug:
+                p.update(merge=bool(sug["merge"]), source="auto", auto_why="table of contents: suggestion accepted")
+                p.pop("flag", None)
+                counts["auto toc"] += 1
+            elif reason is None:
+                p.update(merge=ans == "merge", source="auto", auto_why=f"rule and suggestion agree ({why})")
                 p.pop("flag", None)
                 counts[f"auto {ans}"] += 1
             else:

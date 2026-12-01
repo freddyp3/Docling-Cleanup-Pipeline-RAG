@@ -138,6 +138,7 @@ class TableReview:
                     "merge": s.get("merge"),
                     "source": s.get("source"),
                     "flag": s.get("flag"),
+                    "toc": bool(s.get("toc")),
                     "note": s.get("note", ""),
                     "suggestion": s.get("suggestion"),
                 })
@@ -161,6 +162,8 @@ class TableReview:
             "merge": s.get("merge"),
             "source": s.get("source"),
             "flag": s.get("flag"),
+            "toc": bool(s.get("toc")),
+            "auto_why": s.get("auto_why"),
             "rule": s.get("rule"),
             "note": s.get("note", ""),
             "suggestion": s.get("suggestion"),
