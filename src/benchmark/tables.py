@@ -18,6 +18,11 @@ Metrics:
   chains  a chain is one logical table, i.e. the pieces joined by ground-truth merge pairs
           (2 or more pieces). A chain is exact if one predicted table covers exactly its pieces.
           chain accuracy = exact chains / chains.
+
+--decided-only scores only the pairs that have a decision (true / false). Undecided pairs (null, or on
+hold) count neither way: a prediction on one is ignored, and chains that touch an undecided pair's
+tables are left out (they might be longer or shorter than the decided pairs show). Without it, the run
+stops if any pair of a scored doc is undecided.
 """
 
 from __future__ import annotations
@@ -116,10 +121,12 @@ class GtDoc:
     pairs: set[Pair]  # ground-truth merge pairs
     n_candidates: int
     tables: dict[str, list[tuple[int, tuple]]]  # 02 table ref -> [(page, box)]
+    undecided: set[Pair] = field(default_factory=set)  # only with decided_only
 
     @property
     def chains(self) -> list[frozenset[str]]:
-        return chains(self.pairs)
+        open_tables = {t for pair in self.undecided for t in pair}
+        return [c for c in chains(self.pairs) if not c & open_tables]
 
 
 def chains(pairs: set[Pair]) -> list[frozenset[str]]:
@@ -183,7 +190,7 @@ def table_boxes(doc: dict) -> dict[str, list[tuple[int, tuple]]]:
     }
 
 
-def load_ground_truth(gt_dir: Path, base_dir: Path, docs: list[str]) -> dict[str, GtDoc]:
+def load_ground_truth(gt_dir: Path, base_dir: Path, docs: list[str], decided_only: bool = False) -> dict[str, GtDoc]:
     gt_files, base_files = json_files(gt_dir) if gt_dir.is_dir() else {}, json_files(base_dir)
     gt: dict[str, GtDoc] = {}
     for doc in sorted(nfc(d) for d in docs):
@@ -193,8 +200,8 @@ def load_ground_truth(gt_dir: Path, base_dir: Path, docs: list[str]) -> dict[str
             raise SystemExit(f"{doc}: table labels exist but {base_dir.name}/{doc}.json is missing")
         labels = json.loads(gt_files[doc].read_text())["pairs"]
         undecided = [p for p in labels if not isinstance(p.get("merge"), bool)]
-        if undecided:
-            raise SystemExit(f"{doc}: {len(undecided)} candidate pairs have no merge decision")
+        if undecided and not decided_only:
+            raise SystemExit(f"{doc}: {len(undecided)} candidate pairs have no merge decision (use --decided-only to skip them)")
         base = json.loads(base_files[doc].read_text())
         boxes = table_boxes(base)
         del base
@@ -203,7 +210,8 @@ def load_ground_truth(gt_dir: Path, base_dir: Path, docs: list[str]) -> dict[str
             for ref in (p["a"], p["b"]):
                 if ref not in boxes:
                     raise SystemExit(f"{doc}: labelled table {ref} not in {base_dir.name}")
-        gt[doc] = GtDoc({(p["a"], p["b"]) for p in labels if p["merge"]}, len(labels), boxes)
+        gt[doc] = GtDoc({(p["a"], p["b"]) for p in labels if p.get("merge") is True}, len(labels) - len(undecided), boxes,
+                        {(p["a"], p["b"]) for p in undecided})
     return gt
 
 
@@ -241,7 +249,7 @@ def predicted_groups(stage_doc: dict, base: dict[str, list[tuple[int, tuple]]], 
 
 
 def score_doc(truth: GtDoc, groups: list[list[str]]) -> tuple[Counts, list[tuple[str, str, str]]]:
-    pred = {(a, b) for g in groups for a, b in zip(g, g[1:])}
+    pred = {(a, b) for g in groups for a, b in zip(g, g[1:])} - truth.undecided
     c = Counts(tp=len(pred & truth.pairs), fp=len(pred - truth.pairs), fn=len(truth.pairs - pred))
     gold_chains = truth.chains
     pred_sets = {frozenset(g) for g in groups}
@@ -276,8 +284,11 @@ def print_report(split: str, docs: list[str], gt: dict[str, GtDoc], results: lis
     n_cand = sum(g.n_candidates for g in gt.values())
     n_pos = sum(len(g.pairs) for g in gt.values())
     n_chains = sum(len(g.chains) for g in gt.values())
+    n_open = sum(len(g.undecided) for g in gt.values())
     log(f"Split: {split} ({len(docs)} docs, {len(gt)} with table labels)")
-    log(f"Ground truth: {n_cand} candidate pairs, {n_pos} merge pairs, {n_chains} chains (tables over 2+ pages)")
+    log(f"Ground truth: {n_cand} decided candidate pairs, {n_pos} merge pairs, {n_chains} chains (tables over 2+ pages)")
+    if n_open:
+        log(f"Not scored: {n_open} undecided pairs (--decided-only)")
     log("")
     header = f"{'stage':<22}{'TP':>6}{'FP':>6}{'FN':>6}  {'P':>6} {'R':>6} {'F1':>6}  {'chains':>6} {'exact':>6} {'ChAcc':>6}"
     log(header)
@@ -331,9 +342,10 @@ def run(
     out_dir: Path,
     gt_dir: Path | None = None,
     log=print,
+    decided_only: bool = False,
 ) -> list[StageResult]:
     docs = load_splits(splits_path)[split]
-    gt = load_ground_truth(gt_dir or data_dir / "03_manual_refined" / GT_FOLDER, data_dir / BASE_STAGE, docs)
+    gt = load_ground_truth(gt_dir or data_dir / "03_manual_refined" / GT_FOLDER, data_dir / BASE_STAGE, docs, decided_only)
     if not gt:
         raise SystemExit(f"no table labels for split '{split}' yet")
     results = []

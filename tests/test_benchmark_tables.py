@@ -178,3 +178,15 @@ def test_unknown_table_stops(data):
     write_gt(data, "d1", [("#/tables/0", "#/tables/9", True)])
     with pytest.raises(SystemExit, match="not in 02_post_processed"):
         go(data, ["02_post_processed"])
+
+
+def test_decided_only_skips_undecided_pairs(data):
+    # 1->2 undecided: the 0-1-2 chain is not scored, nor are predictions on 1->2
+    write_gt(data, "d1", [(a, b, None if (a, b) == ("#/tables/1", "#/tables/2") else m) for a, b, m in GT_PAIRS])
+    with pytest.raises(SystemExit, match="decided-only"):
+        go(data, ["02_post_processed"])
+    post, perfect = run(data, data / "splits.json", "dev", ["02_post_processed", "perfect"], data / "out",
+                        log=lambda *_: None, decided_only=True)
+    assert (post.overall.tp, post.overall.fp, post.overall.fn) == (0, 0, 2)
+    assert (perfect.overall.tp, perfect.overall.fp, perfect.overall.fn) == (2, 0, 0)
+    assert (perfect.overall.chains, perfect.overall.chains_exact) == (1, 1)  # only 4-5

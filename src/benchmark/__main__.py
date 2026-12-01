@@ -28,10 +28,13 @@ def main() -> None:
     add_common_args(sub.add_parser("figures", help="figure filtering: precision / recall / F1 / accuracy on removed figures"))
     add_common_args(sub.add_parser("captions", help="caption assignment: correct / wrong / missing / extra / correct_none, accuracy"))
 
-    add_common_args(sub.add_parser("tables", help="table merging: precision / recall / F1 on merge pairs, chain accuracy"))
+    tp = sub.add_parser("tables", help="table merging: precision / recall / F1 on merge pairs, chain accuracy")
+    add_common_args(tp)
+    tp.add_argument("--decided-only", action="store_true", help="score only pairs with a decision; skip undecided / on-hold pairs")
 
     args = ap.parse_args()
     module = {"figures": figures, "captions": captions, "tables": tables}[args.cmd]
+    extra = {"decided_only": args.decided_only} if args.cmd == "tables" else {}
     module.run(
         data_dir=args.data,
         splits_path=args.splits,
@@ -39,6 +42,7 @@ def main() -> None:
         stages=args.stages or list(module.DEFAULT_STAGES),
         out_dir=args.out or args.data / "benchmark_results",
         gt_dir=args.gt,
+        **extra,
     )
 
 
