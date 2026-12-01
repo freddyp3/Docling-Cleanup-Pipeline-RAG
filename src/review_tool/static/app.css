@@ -131,3 +131,21 @@ main.bydoc .row img { width: 64px; height: 64px; }
 dialog { border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--text); }
 dialog th { text-align: left; padding-top: 8px; }
 dialog td { padding: 1px 10px 1px 0; }
+
+/* Data tables: both pages stacked, A boxed blue, B orange */
+#pair-pages { display: none; }
+main.tables #pdf-page { display: none; }
+main.tables #pair-pages { display: block; }
+main.tables #pg-prev, main.tables #pg-next { display: none; }
+.pair-page { position: relative; margin: 0 auto 12px; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.25); }
+.pair-page canvas { display: block; }
+.pair-page .overlay { position: absolute; inset: 0; }
+#pair-pages > .sub { text-align: center; margin: 4px 0; }
+.box.tabB { border: 3px solid var(--cand); background: color-mix(in srgb, var(--cand) 10%, transparent); }
+.box .tag { position: absolute; top: -2px; left: -2px; background: var(--text); color: var(--bg); font: 600 11px/1 system-ui; padding: 2px 5px; }
+.box.pic .tag { background: var(--pic); color: #fff; }
+.box.tabB .tag { background: var(--cand); color: #000; }
+#detail-pane h3 { font-size: 13px; margin: 14px 0 4px; }
+.suggest { margin: 8px 0; padding: 6px 8px; border: 1px dashed var(--border); border-radius: 5px; }
+table.cells { border-collapse: collapse; font-size: 11px; margin: 2px 0 6px; width: 100%; table-layout: fixed; }
+table.cells td { border: 1px solid var(--border); padding: 1px 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

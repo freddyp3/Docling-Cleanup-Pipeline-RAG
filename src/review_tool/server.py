@@ -14,6 +14,7 @@ from . import CAPTION_VERDICTS, FURNITURE_CATEGORIES, NOT_FURNITURE
 from .cache import build_cache, doc_stems, load_cached_doc
 from .grouping import DEFAULT_MAX_SHIFT, group_pictures
 from .store import AnnotationStore, validate
+from .tables import TableReview
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -57,8 +58,10 @@ class ReviewState:
         log=print,
         splits: Path | None = None,
         max_shift: float = DEFAULT_MAX_SHIFT,
+        tables_only: bool = False,
     ):
         self.data_dir = data_dir
+        self.tables_only = tables_only  # the UI shows only the Data tables tab
         self.cache_dir = data_dir / ".review_cache"
         self.out_dir = data_dir / "03_manual_refined"
         # dev/test split, for the Cover pages tab (dev only). Default: splits.json next to the data folder.
@@ -86,6 +89,7 @@ class ReviewState:
             pages = self.page_pics.setdefault(stem, {})
             for p in d["pictures"]:
                 pages.setdefault(p["page"], []).append(p["idx"])
+        self.tables = TableReview(data_dir, self.cache_dir, list(self.docs), self.splits_path, log=log)
 
     # --- helpers -------------------------------------------------------------
 
@@ -326,10 +330,23 @@ class ReviewState:
         if not self.undo_stack:
             return None
         step = self.undo_stack.pop()
+        if step.get("kind") == "table":
+            doc, i = step["focus"]
+            self.tables.restore(doc, i, step["snapshot"])
+            return {"label": step["label"], "focus": step["focus"], "docs": [], "refs": [], "kind": "table",
+                    "remaining": len(self.undo_stack)}
         self.store.restore(step["snapshot"])
         docs = sorted({doc for doc, _, _ in step["snapshot"]})
         refs = [[doc, ref] for doc, ref, _ in step["snapshot"]]
         return {"label": step["label"], "focus": step["focus"], "docs": docs, "refs": refs, "remaining": len(self.undo_stack)}
+
+    def update_table_pair(self, doc: str, i: int, fields: dict) -> dict:
+        snap = self.tables.snapshot(doc, i)
+        row = self.tables.update(doc, i, fields)
+        label = {True: "merge", False: "separate", None: "decision cleared"}[fields["merge"]] if "merge" in fields else "note"
+        self.undo_stack.append({"kind": "table", "snapshot": snap, "label": f"table pair: {label}", "focus": [doc, i]})
+        del self.undo_stack[: -self.UNDO_LIMIT]
+        return row
 
     # --- queues --------------------------------------------------------------
 
@@ -480,7 +497,7 @@ class ReviewState:
                     ),
                 }
             )
-        return {"docs": docs, "verdicts": CAPTION_VERDICTS}
+        return {"docs": docs, "verdicts": CAPTION_VERDICTS, "tables": self.tables.progress(), "tables_only": self.tables_only}
 
 
 def make_handler(state: ReviewState):
@@ -545,6 +562,13 @@ def make_handler(state: ReviewState):
                 if parts[:2] == ["api", "covers"]:
                     with state.lock:
                         return self._json(state.covers())
+                if parts[:2] == ["api", "tables"]:
+                    with state.lock:
+                        return self._json(state.tables.pairs())
+                if parts[:2] == ["api", "table"] and len(parts) == 4:
+                    doc = self._doc(parts[2])
+                    with state.lock:
+                        return self._json(state.tables.detail(doc, int(parts[3])))
                 if parts[:2] == ["api", "doc"] and len(parts) == 3:
                     doc = self._doc(parts[2])
                     slim = {k: v for k, v in state.docs[doc].items() if k != "order"}
@@ -582,6 +606,11 @@ def make_handler(state: ReviewState):
                         if doc not in state.docs:
                             raise KeyError(doc)
                         return self._json({"ok": True, **state.accept_page(doc, int(body["page"]))})
+                    if parts == ["api", "table"]:
+                        doc = body["doc"]
+                        if doc not in state.docs:
+                            raise KeyError(doc)
+                        return self._json({"ok": True, "pair": state.update_table_pair(doc, int(body["i"]), body["fields"])})
                     if parts == ["api", "undo"]:
                         return self._json({"ok": True, "undone": state.undo()})
                     if parts == ["api", "covers"]:
@@ -593,8 +622,10 @@ def make_handler(state: ReviewState):
     return Handler
 
 
-def serve(data_dir: Path, host: str, port: int, max_distance: int, max_shift: float = DEFAULT_MAX_SHIFT) -> None:
-    state = ReviewState(data_dir, max_distance, max_shift=max_shift)
+def serve(
+    data_dir: Path, host: str, port: int, max_distance: int, max_shift: float = DEFAULT_MAX_SHIFT, tables_only: bool = False
+) -> None:
+    state = ReviewState(data_dir, max_distance, max_shift=max_shift, tables_only=tables_only)
     server = ThreadingHTTPServer((host, port), make_handler(state))
     print(f"[review] open http://{host}:{port}")
     try:

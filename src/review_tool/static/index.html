@@ -17,6 +17,7 @@
     <button data-tab="bydoc">By document</button>
     <button data-tab="checks">Checks</button>
     <button data-tab="covers">Cover pages</button>
+    <button data-tab="tables">Data tables</button>
   </nav>
   <span id="stats"></span>
   <button id="help-btn" title="Keyboard shortcuts">?</button>
@@ -50,7 +51,7 @@
       <button id="pg-back" title="Back to the item's page (b)">↺ item</button>
       <span id="pdf-doc"></span>
     </div>
-    <div id="pdf-scroll"><div id="pdf-page"><canvas id="pdf-canvas"></canvas><div id="overlay"></div></div></div>
+    <div id="pdf-scroll"><div id="pdf-page"><canvas id="pdf-canvas"></canvas><div id="overlay"></div></div><div id="pair-pages"></div></div>
   </section>
 </main>
 
@@ -86,6 +87,12 @@
     <tr><th colspan="2">Checks</th></tr>
     <tr><td>y</td><td>label is right (marks it checked)</td></tr>
     <tr><td>1 2 3 4 / 0</td><td>change the label (marks it checked)</td></tr>
+    <tr><td>n</td><td>write a note</td></tr>
+    <tr><th colspan="2">Data tables</th></tr>
+    <tr><td>m</td><td>merge: B continues A</td></tr>
+    <tr><td>s</td><td>separate tables</td></tr>
+    <tr><td>y</td><td>accept the suggestion</td></tr>
+    <tr><td>b</td><td>scroll back to the page break</td></tr>
     <tr><td>n</td><td>write a note</td></tr>
     <tr><th colspan="2">Cover pages</th></tr>
     <tr><td>y</td><td>mark the page reviewed (again: not reviewed)</td></tr>

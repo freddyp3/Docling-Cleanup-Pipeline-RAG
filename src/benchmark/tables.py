@@ -86,7 +86,7 @@ def reading_order(doc: dict) -> list[dict]:
         for it in doc.get(key, []):
             index[it["self_ref"]] = it
     out: list[dict] = []
-    stack = [c["$ref"] for c in reversed(doc["body"]["children"])]
+    stack = [c["$ref"] for c in reversed(doc.get("body", {}).get("children", []))]
     while stack:
         it = index.get(stack.pop())
         if it is None:
@@ -99,7 +99,7 @@ def reading_order(doc: dict) -> list[dict]:
 
 def candidate_pairs(doc: dict) -> list[dict]:
     """Consecutive body tables in reading order where the second starts on the page after the first ends."""
-    tables = [it for it in reading_order(doc) if it["label"] in ("table", "document_index")]
+    tables = [it for it in reading_order(doc) if it.get("label") in ("table", "document_index")]
     out = []
     for a, b in zip(tables, tables[1:]):
         pa, pb = a["prov"][-1]["page_no"], b["prov"][0]["page_no"]

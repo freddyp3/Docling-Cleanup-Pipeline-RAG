@@ -129,6 +129,7 @@ async function showPdf(doc, page, overlay, onTextClick = null) {
 }
 
 async function renderPage(scrollToItem = false) {
+  if (S.tab === "tables") return TABS.tables.redraw(scrollToItem);
   const { doc, page } = V;
   if (!doc) return;
   const d = await getDoc(doc);
@@ -220,6 +221,9 @@ function setTab(tab) {
   S.tab = tab;
   for (const b of document.querySelectorAll("#tabs button")) b.classList.toggle("active", b.dataset.tab === tab);
   document.querySelector("main").classList.toggle("bydoc", tab === "bydoc");
+  document.querySelector("main").classList.toggle("tables", tab === "tables");
+  TABS.tables.current = null;
+  $("pair-pages").innerHTML = "";
   $("bydoc-bar").hidden = tab !== "bydoc";
   $("pic-controls").innerHTML = "";
   S.sel = 0;
@@ -714,6 +718,177 @@ TABS.checks = {
     const fu = FURNITURE.find((x) => x.key === e.key);
     if (fu) { this.decide(c, fu.value); return true; }
     if (e.key === "n") { $("note").focus(); return true; }
+    return false;
+  },
+};
+
+// ---------- tab: data tables ----------
+// Table merging review: is table B (top of page p + 1) the continuation of table A (end of page p)?
+// Decisions are saved in 03_manual_refined/tables/<doc>.json, the table-merging benchmark's ground truth.
+const pairKey = (p) => `${p.doc}#${p.i}`;
+const yesNo = (m) => (m === true ? "merge" : m === false ? "separate" : "undecided");
+
+function tableRows(rows) {
+  if (!rows || !rows.length) return `<div class="hint">no cells</div>`;
+  return `<table class="cells">${rows.map((r) => `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join("")}</tr>`).join("")}</table>`;
+}
+
+TABS.tables = {
+  pairs: [],
+  current: null, // detail of the pair on screen
+  async enter() {
+    this.pairs = await api("/api/tables");
+    S.filters.tables ||= { split: "all", status: "undecided", suggestion: "any", doc: "" };
+    const docs = [...new Set(this.pairs.map((p) => p.doc))];
+    renderFilters([
+      { key: "split", label: "Split", options: [["all", "All"], ["dev", "Dev"], ["test", "Test"]] },
+      { key: "status", label: "Status", options: [["undecided", "Undecided"], ["decided", "Decided"], ["merge", "Merge"], ["separate", "Separate"], ["all", "All"]] },
+      { key: "suggestion", label: "Suggestion", options: [["any", "Any"], ["merge", "Merge"], ["separate", "Separate"], ["unsure", "Unsure"], ["disagree", "Disagrees with you"]] },
+      { key: "doc", label: "Document", options: [["", "All docs"], ...docs.map((d) => [d, shortDoc(d)])] },
+    ]);
+    refreshList();
+  },
+  key: pairKey,
+  filter() {
+    const f = S.filters.tables;
+    return this.pairs.filter((p) => {
+      if (f.split !== "all" && p.split !== f.split) return false;
+      if (f.doc && p.doc !== f.doc) return false;
+      const decided = typeof p.merge === "boolean";
+      if (f.status === "undecided" && decided) return false;
+      if (f.status === "decided" && !decided) return false;
+      if (f.status === "merge" && p.merge !== true) return false;
+      if (f.status === "separate" && p.merge !== false) return false;
+      const s = p.suggestion;
+      if (f.suggestion === "merge" && !(s && s.merge)) return false;
+      if (f.suggestion === "separate" && !(s && !s.merge)) return false;
+      if (f.suggestion === "unsure" && !(s && !s.sure)) return false;
+      if (f.suggestion === "disagree" && !(s && decided && s.merge !== p.merge)) return false;
+      return true;
+    });
+  },
+  count(n) {
+    const done = this.pairs.filter((p) => typeof p.merge === "boolean").length;
+    return `${n} shown · ${done}/${this.pairs.length} pairs decided`;
+  },
+  row(p) {
+    const dec = typeof p.merge === "boolean" ? ` <span class="badge done">${yesNo(p.merge)}</span>` : "";
+    const s = p.suggestion ? ` · suggests ${yesNo(p.suggestion.merge)}${p.suggestion.sure ? "" : " (unsure)"}` : "";
+    return `<div class="noimg">p. ${p.page_a}→${p.page_b}</div><div class="meta"><div>${esc(shortDoc(p.doc))}</div>
+      <div class="sub">${esc(p.split)} · ${esc(p.a.replace("#/tables/", "t"))}→${esc(p.b.replace("#/tables/", "t"))}${esc(s)}${dec}</div></div>`;
+  },
+  empty() {
+    $("detail-pane").innerHTML = `<p class="hint">Nothing here with these filters.</p>`;
+    $("pair-pages").innerHTML = "";
+  },
+  async detail(p, seq) {
+    const d = await api(`/api/table/${enc(p.doc)}/${p.i}`);
+    if (stale(seq)) return;
+    this.current = d;
+    const s = d.suggestion;
+    const tbl = (t, name) => `<h3>${name}: ${esc((name === "A" ? d.a : d.b))} · p. ${name === "A" ? d.page_a : d.page_b} · ${t.rows} rows × ${t.cols} cols</h3>
+      ${t.caption ? `<div class="caption-box">${esc(t.caption)}</div>` : `<div class="caption-box none">no caption</div>`}`;
+    $("detail-pane").innerHTML = `
+      <h2>${esc(shortDoc(d.doc))} · p. ${d.page_a} → ${d.page_b}</h2>
+      <div class="sub">${esc(p.split)} · your decision: <b>${yesNo(d.merge)}</b></div>
+      ${s ? `<div class="suggest">Suggestion: <b>${yesNo(s.merge)}</b>${s.sure ? "" : ' <span class="badge warn">unsure</span>'} <span class="hint">${esc(s.why || "")} (${esc(s.source || "")})</span></div>` : ""}
+      <div class="actions">
+        <button data-m="1" class="${d.merge === true ? "active" : ""}"><kbd>m</kbd>Merge (B continues A)</button>
+        <button data-m="0" class="${d.merge === false ? "active" : ""}"><kbd>s</kbd>Separate</button>
+        ${s ? `<button id="tb-accept"><kbd>y</kbd>Accept suggestion</button>` : ""}
+      </div>
+      ${tbl(d.A, "A")}
+      <div class="hint">First rows</div>${tableRows(d.A.first)}
+      ${d.A.last.length ? `<div class="hint">Last rows</div>${tableRows(d.A.last)}` : ""}
+      <h3>Between A and B (body items)</h3>
+      ${d.between.length ? d.between.map((b) => `<div class="item"><span class="lab">${esc(b.label)}</span><span class="txt">${esc(b.text)}</span></div>`).join("") : `<div class="hint">nothing</div>`}
+      ${tbl(d.B, "B")}
+      <div class="hint">First rows</div>${tableRows(d.B.first)}
+      <label class="hint">Note<textarea id="tb-note">${esc(d.note || "")}</textarea></label>`;
+    for (const b of $("detail-pane").querySelectorAll("button[data-m]")) b.onclick = () => this.decide(p, b.dataset.m === "1");
+    if (s) $("tb-accept").onclick = () => this.decide(p, s.merge);
+    const ta = $("tb-note");
+    ta.onkeydown = (e) => { if (e.key === "Escape") ta.blur(); };
+    ta.onchange = () => {
+      const note = ta.value;
+      enqueue(async () => {
+        await api("/api/table", { doc: p.doc, i: p.i, fields: { note } });
+        p.note = note;
+      });
+    };
+    S.shown = p;
+    this.redraw(true);
+  },
+  decide(p, merge) {
+    if (!p || shownItem() !== p) return false;
+    const pos = S.sel;
+    return decideAction(async () => {
+      await api("/api/table", { doc: p.doc, i: p.i, fields: { merge } });
+      this.pairs = await api("/api/tables");
+      advance(this, p, pos);
+    });
+  },
+  // Both pages stacked: A boxed in blue on page p, B in orange on page p + 1, other tables dashed.
+  async redraw(scroll = false) {
+    const d = this.current;
+    if (!d || S.tab !== "tables") return;
+    const seq = S.renderSeq;
+    const pdf = await loadPdf(d.doc);
+    $("pg-label").textContent = `p. ${d.page_a}–${d.page_b} / ${pdf.numPages}`;
+    $("pdf-doc").textContent = shortDoc(d.doc);
+    $("pdf-doc").title = d.doc;
+    const wrap = $("pair-pages");
+    const avail = $("pdf-scroll").clientWidth - 20;
+    const blocks = [];
+    for (const [page, name, t] of [[d.page_a, "A", d.A], [d.page_b, "B", d.B]]) {
+      const pg = await pdf.getPage(page);
+      if (seq !== S.renderSeq || this.current !== d) return;
+      const base = pg.getViewport({ scale: 1 });
+      const vp = pg.getViewport({ scale: (avail / base.width) * V.zoom });
+      const dpr = window.devicePixelRatio || 1;
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.floor(vp.width * dpr);
+      canvas.height = Math.floor(vp.height * dpr);
+      canvas.style.width = `${vp.width}px`;
+      canvas.style.height = `${vp.height}px`;
+      const block = document.createElement("div");
+      block.className = "pair-page";
+      block.style.width = `${vp.width}px`;
+      block.appendChild(canvas);
+      const ov = document.createElement("div");
+      ov.className = "overlay";
+      const [dw, dh] = d.pages[page] || [base.width, base.height];
+      const sx = vp.width / dw, sy = vp.height / dh;
+      const box = (bb, cls, label) => {
+        const el = document.createElement("div");
+        el.className = `box ${cls}`;
+        Object.assign(el.style, { left: `${bb[0] * sx - 2}px`, top: `${bb[1] * sy - 2}px`, width: `${(bb[2] - bb[0]) * sx + 4}px`, height: `${(bb[3] - bb[1]) * sy + 4}px` });
+        if (label) el.innerHTML = `<span class="tag">${label}</span>`;
+        ov.appendChild(el);
+      };
+      for (const provs of Object.values(d.others)) for (const pr of provs) if (pr.page === page) box(pr.bbox, "otherpic");
+      for (const pr of t.provs) if (pr.page === page) box(pr.bbox, name === "A" ? "pic" : "tabB", name);
+      block.appendChild(ov);
+      const label = document.createElement("div");
+      label.className = "sub";
+      label.textContent = `page ${page}`;
+      blocks.push(label, block);
+      pg.render({ canvasContext: canvas.getContext("2d"), viewport: vp, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null }).promise.catch(() => {});
+    }
+    wrap.replaceChildren(...blocks);
+    if (scroll) {
+      // put the page break (bottom of A's page, top of B's page) in the middle of the view
+      const sc = $("pdf-scroll");
+      sc.scrollTop = blocks[1].offsetTop + blocks[1].offsetHeight - sc.clientHeight / 2;
+    }
+  },
+  key_(e) {
+    const p = shownItem();
+    if (!p) return false;
+    if (e.key === "m") { this.decide(p, true); return true; }
+    if (e.key === "s") { this.decide(p, false); return true; }
+    if (e.key === "y" && p.suggestion) { this.decide(p, p.suggestion.merge); return true; }
+    if (e.key === "n") { $("tb-note").focus(); return true; }
     return false;
   },
 };
@@ -1252,6 +1427,16 @@ async function undoOne() {
   {
     const { undone } = await api("/api/undo", {});
     if (!undone) { undoGen++; toast("Nothing to undo"); return; }
+    if (undone.kind === "table") {
+      if (S.tab === "tables") {
+        TABS.tables.pairs = await api("/api/tables");
+        const [doc, i] = undone.focus;
+        refreshList(`${doc}#${i}`);
+      }
+      updateStats();
+      toast(`Undid: ${undone.label}${undone.remaining ? ` (${undone.remaining} more)` : ""}`);
+      return;
+    }
     for (const doc of undone.docs) S.docs.delete(doc); // drop stale annotations
     const [doc, idx] = undone.focus;
     S.member = 0;
@@ -1298,9 +1483,9 @@ document.addEventListener("keydown", (e) => {
   switch (e.key) {
     case "j": case "ArrowDown": select(S.sel + 1); break;
     case "k": case "ArrowUp": select(S.sel - 1); break;
-    case "[": if (S.tab === "bydoc") TABS.bydoc.turn(-1); else gotoPage(-1); break;
-    case "]": if (S.tab === "bydoc") TABS.bydoc.turn(1); else gotoPage(1); break;
-    case "b": $("pg-back").click(); break;
+    case "[": if (S.tab === "bydoc") TABS.bydoc.turn(-1); else if (S.tab !== "tables") gotoPage(-1); break;
+    case "]": if (S.tab === "bydoc") TABS.bydoc.turn(1); else if (S.tab !== "tables") gotoPage(1); break;
+    case "b": if (S.tab === "tables") TABS.tables.redraw(true); else $("pg-back").click(); break;
     case "=": case "+": $("zoom-in").click(); break;
     case "-": $("zoom-out").click(); break;
     case "?": $("help").showModal(); break;
@@ -1319,10 +1504,20 @@ async function updateStats() {
     return a;
   }, {});
   if (S.tab === "bydoc") TABS.bydoc.renderBar();
-  $("stats").textContent = `furniture decided ${t.furniture_decided}/${t.pictures} · captions checked ${t.captions_checked}/${t.figures} figures · to fix ${t.to_fix}`;
+  const tb = S.summary.tables;
+  $("stats").textContent = S.summary.tables_only
+    ? `table pairs decided ${tb.decided}/${tb.pairs}`
+    : `furniture decided ${t.furniture_decided}/${t.pictures} · captions checked ${t.captions_checked}/${t.figures} figures · to fix ${t.to_fix} · table pairs ${tb.decided}/${tb.pairs}`;
 }
 
 (async () => {
   await updateStats();
-  setTab("furniture");
+  if (S.summary.tables_only) {
+    for (const b of document.querySelectorAll("#tabs button")) b.hidden = b.dataset.tab !== "tables";
+    document.querySelector(".title").textContent = "Table review";
+    document.title = "Table Review";
+    setTab("tables");
+  } else {
+    setTab("furniture");
+  }
 })();
