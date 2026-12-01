@@ -742,7 +742,7 @@ TABS.tables = {
     const docs = [...new Set(this.pairs.map((p) => p.doc))];
     renderFilters([
       { key: "split", label: "Split", options: [["all", "All"], ["dev", "Dev"], ["test", "Test"]] },
-      { key: "status", label: "Status", options: [["undecided", "To review (flagged)"], ["manual", "Decided by you"], ["auto", "Auto-decided"], ["toc", "Table of contents"], ["merge", "Merge"], ["separate", "Separate"], ["all", "All"]] },
+      { key: "status", label: "Status", options: [["undecided", "To review (flagged)"], ["hold", "On hold"], ["manual", "Decided by you"], ["auto", "Auto-decided"], ["toc", "Table of contents"], ["merge", "Merge"], ["separate", "Separate"], ["all", "All"]] },
       { key: "suggestion", label: "Suggestion", options: [["any", "Any"], ["merge", "Merge"], ["separate", "Separate"], ["unsure", "Unsure"], ["disagree", "Disagrees with you"]] },
       { key: "doc", label: "Document", options: [["", "All docs"], ...docs.map((d) => [d, shortDoc(d)])] },
     ]);
@@ -755,7 +755,8 @@ TABS.tables = {
       if (f.split !== "all" && p.split !== f.split) return false;
       if (f.doc && p.doc !== f.doc) return false;
       const decided = typeof p.merge === "boolean";
-      if (f.status === "undecided" && decided) return false;
+      if (f.status === "undecided" && (decided || p.hold)) return false;
+      if (f.status === "hold" && !p.hold) return false;
       if (f.status === "manual" && p.source !== "manual") return false;
       if (f.status === "auto" && p.source !== "auto") return false;
       if (f.status === "toc" && !p.toc) return false;
