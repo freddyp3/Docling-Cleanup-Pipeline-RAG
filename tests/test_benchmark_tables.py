@@ -190,3 +190,20 @@ def test_decided_only_skips_undecided_pairs(data):
     assert (post.overall.tp, post.overall.fp, post.overall.fn) == (0, 0, 2)
     assert (perfect.overall.tp, perfect.overall.fp, perfect.overall.fn) == (2, 0, 0)
     assert (perfect.overall.chains, perfect.overall.chains_exact) == (1, 1)  # only 4-5
+
+
+def test_candidate_pairs_skip_not_data_tables():
+    # t1 is a page header detected as a table: t0 (p1) and t2 (p2) pair across it
+    t = [table(0, prov(1, 500, 780)), table(1, prov(2, 10, 30)), table(2, prov(2, 40, 300))]
+    d = document(t)
+    assert [(p["a"], p["b"]) for p in candidate_pairs(d)] == [("#/tables/0", "#/tables/1")]
+    assert [(p["a"], p["b"]) for p in candidate_pairs(d, {"#/tables/1"})] == [("#/tables/0", "#/tables/2")]
+
+
+def test_pairs_touching_not_data_tables_are_not_scored(data):
+    # t0 and t1 are a table of contents: pair 0-1 and 1-2 leave the ground truth, the 0-1-2 chain goes with them
+    (data / "03_manual_refined" / "tables_not_data.json").write_text(json.dumps(
+        {"about": "", "docs": {"d1": {"#/tables/0": {"kind": "toc", "page": 1}, "#/tables/1": {"kind": "toc", "page": 2}}}}))
+    (perfect,) = go(data, ["perfect"])
+    c = perfect.overall
+    assert (c.tp, c.fp, c.fn, c.chains, c.chains_exact) == (1, 0, 0, 1, 1)

@@ -8,6 +8,12 @@ Ground truth: 03_manual_refined/tables/<doc>.json lists every candidate pair of 
 (consecutive body tables in reading order on consecutive pages, from `candidate_pairs`) with
 "merge": true or false. Table refs are 02_post_processed refs. Docs without a file are not scored.
 
+Only data tables count. 03_manual_refined/tables_not_data.json lists the tables that are not
+(tables of contents, lists of figures / tables, glossaries and unit lists, page headers detected as
+tables): candidate_pairs skips them, so the data tables on either side of one can still pair, and
+any labelled pair that touches one is dropped from the ground truth. A predicted merge that touches
+one is ignored (neither TP nor FP).
+
 Prediction: a merged table is one TableItem with one prov per piece (Docling's convention for an
 item that spans pages). Each prov is matched to the 02 table on the same page with the highest
 bbox IoU (at least MIN_IOU), and consecutive provs give the predicted pairs. A table with a single
@@ -40,6 +46,7 @@ from .figures import fmt
 DEFAULT_STAGES = ("01_raw_docling", "02_post_processed")
 BASE_STAGE = "02_post_processed"
 GT_FOLDER = "tables"
+NOT_DATA_FILE = "tables_not_data.json"
 MIN_IOU = 0.5
 
 Pair = tuple[str, str]
@@ -102,9 +109,18 @@ def reading_order(doc: dict) -> list[dict]:
     return out
 
 
-def candidate_pairs(doc: dict) -> list[dict]:
-    """Consecutive body tables in reading order where the second starts on the page after the first ends."""
-    tables = [it for it in reading_order(doc) if it.get("label") in ("table", "document_index")]
+def load_not_data(path: Path) -> dict[str, set[str]]:
+    """{doc name in NFC: refs of its tables that are not data tables}; {} if the file is missing."""
+    if not path.is_file():
+        return {}
+    return {nfc(doc): set(refs) for doc, refs in json.loads(path.read_text())["docs"].items()}
+
+
+def candidate_pairs(doc: dict, skip: set[str] = frozenset()) -> list[dict]:
+    """Consecutive body tables in reading order where the second starts on the page after the first ends.
+    Tables in `skip` (not data tables) are left out, as if they were not there."""
+    tables = [it for it in reading_order(doc)
+              if it.get("label") in ("table", "document_index") and it["self_ref"] not in skip]
     out = []
     for a, b in zip(tables, tables[1:]):
         pa, pb = a["prov"][-1]["page_no"], b["prov"][0]["page_no"]
@@ -122,6 +138,7 @@ class GtDoc:
     n_candidates: int
     tables: dict[str, list[tuple[int, tuple]]]  # 02 table ref -> [(page, box)]
     undecided: set[Pair] = field(default_factory=set)  # only with decided_only
+    not_data: set[str] = field(default_factory=set)  # refs of tables that are not data tables
 
     @property
     def chains(self) -> list[frozenset[str]]:
@@ -190,15 +207,18 @@ def table_boxes(doc: dict) -> dict[str, list[tuple[int, tuple]]]:
     }
 
 
-def load_ground_truth(gt_dir: Path, base_dir: Path, docs: list[str], decided_only: bool = False) -> dict[str, GtDoc]:
+def load_ground_truth(gt_dir: Path, base_dir: Path, docs: list[str], decided_only: bool = False,
+                      not_data: dict[str, set[str]] | None = None) -> dict[str, GtDoc]:
     gt_files, base_files = json_files(gt_dir) if gt_dir.is_dir() else {}, json_files(base_dir)
+    not_data = not_data or {}
     gt: dict[str, GtDoc] = {}
     for doc in sorted(nfc(d) for d in docs):
         if doc not in gt_files:
             continue
         if doc not in base_files:
             raise SystemExit(f"{doc}: table labels exist but {base_dir.name}/{doc}.json is missing")
-        labels = json.loads(gt_files[doc].read_text())["pairs"]
+        skip = not_data.get(doc, set())
+        labels = [p for p in json.loads(gt_files[doc].read_text())["pairs"] if p["a"] not in skip and p["b"] not in skip]
         undecided = [p for p in labels if not isinstance(p.get("merge"), bool)]
         if undecided and not decided_only:
             raise SystemExit(f"{doc}: {len(undecided)} candidate pairs have no merge decision (use --decided-only to skip them)")
@@ -211,7 +231,7 @@ def load_ground_truth(gt_dir: Path, base_dir: Path, docs: list[str], decided_onl
                 if ref not in boxes:
                     raise SystemExit(f"{doc}: labelled table {ref} not in {base_dir.name}")
         gt[doc] = GtDoc({(p["a"], p["b"]) for p in labels if p.get("merge") is True}, len(labels) - len(undecided), boxes,
-                        {(p["a"], p["b"]) for p in undecided})
+                        {(p["a"], p["b"]) for p in undecided}, skip)
     return gt
 
 
@@ -249,7 +269,8 @@ def predicted_groups(stage_doc: dict, base: dict[str, list[tuple[int, tuple]]], 
 
 
 def score_doc(truth: GtDoc, groups: list[list[str]]) -> tuple[Counts, list[tuple[str, str, str]]]:
-    pred = {(a, b) for g in groups for a, b in zip(g, g[1:])} - truth.undecided
+    pred = {(a, b) for g in groups for a, b in zip(g, g[1:]) if a not in truth.not_data and b not in truth.not_data}
+    pred -= truth.undecided
     c = Counts(tp=len(pred & truth.pairs), fp=len(pred - truth.pairs), fn=len(truth.pairs - pred))
     gold_chains = truth.chains
     pred_sets = {frozenset(g) for g in groups}
@@ -345,7 +366,9 @@ def run(
     decided_only: bool = False,
 ) -> list[StageResult]:
     docs = load_splits(splits_path)[split]
-    gt = load_ground_truth(gt_dir or data_dir / "03_manual_refined" / GT_FOLDER, data_dir / BASE_STAGE, docs, decided_only)
+    not_data = load_not_data(data_dir / "03_manual_refined" / NOT_DATA_FILE)
+    gt = load_ground_truth(gt_dir or data_dir / "03_manual_refined" / GT_FOLDER, data_dir / BASE_STAGE, docs, decided_only,
+                           not_data)
     if not gt:
         raise SystemExit(f"no table labels for split '{split}' yet")
     results = []

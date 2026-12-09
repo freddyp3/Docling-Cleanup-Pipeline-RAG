@@ -1,7 +1,7 @@
 """Write the table-merging ground-truth files, one per doc, to 03_manual_refined/tables/.
 
 Each file lists every candidate pair of the doc (src.benchmark.tables.candidate_pairs on
-02_post_processed). "merge" is the reviewer's decision (null until reviewed in the review tool's
+02_post_processed, leaving out the tables in 03_manual_refined/tables_not_data.json). "merge" is the reviewer's decision (null until reviewed in the review tool's
 Tables tab); "suggestion" is an optional pre-label shown there, never used as ground truth.
 
     python scripts/make_table_labels.py                       # write / refresh the candidate pairs
@@ -22,7 +22,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
-from src.benchmark.tables import BASE_STAGE, candidate_pairs, json_files  # noqa: E402
+from src.benchmark.tables import BASE_STAGE, NOT_DATA_FILE, candidate_pairs, json_files, load_not_data  # noqa: E402
 
 
 def pair_id(doc: str, a: str, b: str) -> str:
@@ -41,12 +41,13 @@ def main() -> None:
     for f in a.labels:
         labels |= json.loads(f.read_text())
     out_dir = a.data / "03_manual_refined" / "tables"
+    not_data = load_not_data(a.data / "03_manual_refined" / NOT_DATA_FILE)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     used, total, missing = set(), 0, 0
     for doc, path in json_files(a.data / BASE_STAGE).items():
         base = json.loads(path.read_text())
-        pairs = candidate_pairs(base)
+        pairs = candidate_pairs(base, not_data.get(doc, set()))
         del base
         gc.collect()
         out = out_dir / f"{doc}.json"

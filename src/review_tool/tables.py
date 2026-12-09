@@ -1,6 +1,7 @@
 """Table merging review: is table B (top of page p + 1) the continuation of table A (end of page p)?
 
-Candidate pairs come from src.benchmark.tables.candidate_pairs on 02_post_processed. Decisions are
+Candidate pairs come from src.benchmark.tables.candidate_pairs on 02_post_processed, without the tables
+listed in 03_manual_refined/tables_not_data.json (not data tables). Decisions are
 saved in 03_manual_refined/tables/<doc>.json, the benchmark's ground truth:
 
     {"doc", "base": "02_post_processed",
@@ -22,11 +23,11 @@ import unicodedata
 from datetime import datetime
 from pathlib import Path
 
-from src.benchmark.tables import candidate_pairs, reading_order
+from src.benchmark.tables import NOT_DATA_FILE, candidate_pairs, load_not_data, reading_order
 
 from .cache import to_topleft
 
-TABLES_CACHE_VERSION = 1
+TABLES_CACHE_VERSION = 2
 CELL_CHARS = 30
 ROWS_SHOWN = 3
 
@@ -35,7 +36,7 @@ def _rows(table: dict) -> list[list[str]]:
     return [[c.get("text", "")[:CELL_CHARS] for c in row] for row in (table.get("data", {}).get("grid") or [])]
 
 
-def build_table_doc(post: dict) -> dict:
+def build_table_doc(post: dict, skip: set[str] = frozenset()) -> dict:
     pages = {int(k): [v["size"]["width"], v["size"]["height"]] for k, v in post["pages"].items()}
     texts = {t["self_ref"]: t.get("text", "") for t in post.get("texts", [])}
     tables = {}
@@ -53,7 +54,7 @@ def build_table_doc(post: dict) -> dict:
     order = reading_order(post)
     pos = {it["self_ref"]: i for i, it in enumerate(order)}
     pairs = []
-    for p in candidate_pairs(post):
+    for p in candidate_pairs(post, skip):
         between = order[pos[p["a"]] + 1 : pos[p["b"]]]
         pairs.append({**p, "between": [{"label": it["label"], "text": it.get("text", "")[:200]} for it in between]})
     return {"version": TABLES_CACHE_VERSION, "pages": pages, "tables": tables, "pairs": pairs}
@@ -62,10 +63,13 @@ def build_table_doc(post: dict) -> dict:
 def build_tables_cache(data_dir: Path, cache_dir: Path, stems: list[str], log=print) -> None:
     out_dir = cache_dir / "tables"
     out_dir.mkdir(parents=True, exist_ok=True)
+    nd_file = data_dir / "03_manual_refined" / NOT_DATA_FILE
+    not_data = load_not_data(nd_file)
+    nd_mtime = nd_file.stat().st_mtime if nd_file.exists() else 0
     for i, stem in enumerate(stems, 1):
         out = out_dir / f"{stem}.json"
         src = data_dir / "02_post_processed" / f"{stem}.json"
-        if out.exists() and out.stat().st_mtime >= src.stat().st_mtime:
+        if out.exists() and out.stat().st_mtime >= max(src.stat().st_mtime, nd_mtime):
             try:
                 if json.loads(out.read_text()).get("version") == TABLES_CACHE_VERSION:
                     continue
@@ -73,7 +77,7 @@ def build_tables_cache(data_dir: Path, cache_dir: Path, stems: list[str], log=pr
                 pass
         log(f"[tables cache] {i}/{len(stems)} {stem}")
         post = json.loads(src.read_text())
-        doc = build_table_doc(post)
+        doc = build_table_doc(post, not_data.get(nfc(stem), set()))
         del post
         gc.collect()
         tmp = out.with_suffix(".tmp")
