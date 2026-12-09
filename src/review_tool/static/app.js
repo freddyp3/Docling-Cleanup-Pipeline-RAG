@@ -177,6 +177,7 @@ async function renderPage(scrollToItem = false) {
 }
 
 function gotoPage(delta) {
+  if (S.tab === "tables") return TABS.tables.shiftBy(delta);
   if (!V.doc) return;
   loadPdf(V.doc).then((pdf) => {
     const next = Math.min(pdf.numPages, Math.max(1, V.page + delta));
@@ -185,7 +186,7 @@ function gotoPage(delta) {
 }
 $("pg-prev").onclick = () => gotoPage(-1);
 $("pg-next").onclick = () => gotoPage(1);
-$("pg-back").onclick = () => { V.page = V.itemPage; renderPage(true); };
+$("pg-back").onclick = () => { if (S.tab === "tables") return TABS.tables.shiftBy(0, true); V.page = V.itemPage; renderPage(true); };
 $("zoom-in").onclick = () => { V.zoom = Math.min(4, V.zoom * 1.25); renderPage(true); };
 $("zoom-out").onclick = () => { V.zoom = Math.max(0.5, V.zoom / 1.25); renderPage(true); };
 let resizeTimer;
@@ -789,6 +790,7 @@ TABS.tables = {
     const d = await api(`/api/table/${enc(p.doc)}/${p.i}`);
     if (stale(seq)) return;
     this.current = d;
+    this.shift = 0;
     const s = d.suggestion;
     const tbl = (t, name) => `<h3>${name}: ${esc((name === "A" ? d.a : d.b))} · p. ${name === "A" ? d.page_a : d.page_b} · ${t.rows} rows × ${t.cols} cols</h3>
       ${t.caption ? `<div class="caption-box">${esc(t.caption)}</div>` : `<div class="caption-box none">no caption</div>`}`;
@@ -836,19 +838,31 @@ TABS.tables = {
       advance(this, p, pos);
     });
   },
+  // ◀ ▶ / [ ] move the two-page view around the pair for context; ↺ goes back to the pair's pages.
+  shift: 0,
+  async shiftBy(delta, reset = false) {
+    const d = this.current;
+    if (!d) return;
+    const n = (await loadPdf(d.doc)).numPages;
+    const s = reset ? 0 : this.shift + delta;
+    if (d.page_a + s < 1 || d.page_b + s > n) return;
+    this.shift = s;
+    this.redraw(s === 0);
+  },
   // Both pages stacked: A boxed in blue on page p, B in orange on page p + 1, other tables dashed.
   async redraw(scroll = false) {
     const d = this.current;
     if (!d || S.tab !== "tables") return;
     const seq = S.renderSeq;
     const pdf = await loadPdf(d.doc);
-    $("pg-label").textContent = `p. ${d.page_a}–${d.page_b} / ${pdf.numPages}`;
+    const pa = d.page_a + this.shift, pb = d.page_b + this.shift;
+    $("pg-label").textContent = `p. ${pa}–${pb} / ${pdf.numPages}` + (this.shift ? ` · pair ${d.page_a}–${d.page_b}` : "");
     $("pdf-doc").textContent = shortDoc(d.doc);
     $("pdf-doc").title = d.doc;
     const wrap = $("pair-pages");
     const avail = $("pdf-scroll").clientWidth - 20;
     const blocks = [];
-    for (const [page, name, t] of [[d.page_a, "A", d.A], [d.page_b, "B", d.B]]) {
+    for (const page of [pa, pb]) {
       const pg = await pdf.getPage(page);
       if (seq !== S.renderSeq || this.current !== d) return;
       const base = pg.getViewport({ scale: 1 });
@@ -875,7 +889,8 @@ TABS.tables = {
         ov.appendChild(el);
       };
       for (const provs of Object.values(d.others)) for (const pr of provs) if (pr.page === page) box(pr.bbox, "otherpic");
-      for (const pr of t.provs) if (pr.page === page) box(pr.bbox, name === "A" ? "pic" : "tabB", name);
+      for (const pr of d.A.provs) if (pr.page === page) box(pr.bbox, "pic", "A");
+      for (const pr of d.B.provs) if (pr.page === page) box(pr.bbox, "tabB", "B");
       block.appendChild(ov);
       const label = document.createElement("div");
       label.className = "sub";
@@ -1491,9 +1506,9 @@ document.addEventListener("keydown", (e) => {
   switch (e.key) {
     case "j": case "ArrowDown": select(S.sel + 1); break;
     case "k": case "ArrowUp": select(S.sel - 1); break;
-    case "[": if (S.tab === "bydoc") TABS.bydoc.turn(-1); else if (S.tab !== "tables") gotoPage(-1); break;
-    case "]": if (S.tab === "bydoc") TABS.bydoc.turn(1); else if (S.tab !== "tables") gotoPage(1); break;
-    case "b": if (S.tab === "tables") TABS.tables.redraw(true); else $("pg-back").click(); break;
+    case "[": if (S.tab === "bydoc") TABS.bydoc.turn(-1); else gotoPage(-1); break;
+    case "]": if (S.tab === "bydoc") TABS.bydoc.turn(1); else gotoPage(1); break;
+    case "b": $("pg-back").click(); break;
     case "=": case "+": $("zoom-in").click(); break;
     case "-": $("zoom-out").click(); break;
     case "?": $("help").showModal(); break;
