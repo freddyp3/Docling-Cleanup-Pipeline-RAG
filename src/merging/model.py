@@ -94,13 +94,14 @@ class Model:
         return 1.0 / (1.0 + np.exp(-(self.z(rows) @ np.array(self.coef) + self.intercept)))
 
     def evidence(self, rows: list[dict]) -> list[dict]:
-        """Per pair: same-table evidence (sum of positive weight x standardised value), different-table
-        evidence (sum of negative ones, as a positive number) and the top 3 features on each side. Relative to
-        an average pair, since values are standardised."""
+        """Per pair: same-table evidence (sum of the positive contributions), different-table evidence (sum
+        of the negative ones, as a positive number) and the top 3 features on each side. A feature's contribution
+        is its weight per raw unit x its raw value, so a feature that is 0 (absent) contributes nothing; the
+        intercept absorbs the rest: logit(p) = baseline + same - diff (baseline in the model JSON)."""
         out = []
         if not rows:
             return out
-        contrib = self.z(rows) * np.array(self.coef)
+        contrib = matrix(rows, self.features) * (np.array(self.coef) / np.array(self.scale))
         for c in contrib:
             pos = sorted(((v, f) for v, f in zip(c, self.features) if v > 0), reverse=True)
             neg = sorted((v, f) for v, f in zip(c, self.features) if v < 0)
@@ -112,12 +113,21 @@ class Model:
             })
         return out
 
+    @property
+    def baseline(self) -> float:
+        """The logit of a pair with every feature 0."""
+        return float(self.intercept - np.sum(np.array(self.coef) * np.array(self.mean) / np.array(self.scale)))
+
+    def raw_weights(self) -> dict[str, float]:
+        """Weight per raw unit of each feature (logit change when the feature goes from 0 to 1)."""
+        return {f: c / s for f, c, s in zip(self.features, self.coef, self.scale)}
+
     def to_json(self) -> dict:
-        return {"name": MODEL_NAME, **self.__dict__}
+        return {"name": MODEL_NAME, **self.__dict__, "baseline": self.baseline, "raw_weights": self.raw_weights()}
 
     @classmethod
     def from_json(cls, d: dict) -> "Model":
-        d = {k: v for k, v in d.items() if k != "name"}
+        d = {k: v for k, v in d.items() if k not in ("name", "baseline", "raw_weights")}
         return cls(**d)
 
     def save(self, path: Path) -> Path:

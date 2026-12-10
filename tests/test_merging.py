@@ -231,3 +231,26 @@ def test_fit_predict_separates_obvious_cases():
     assert s["f1"] == 1.0
     assert preds[0]["evidence_same"] > 0 and preds[-1]["evidence_diff"] > 0
     assert m.to_json()["name"] == "merge_v1"
+
+
+def test_evidence_adds_up_to_the_logit_and_absent_features_count_zero():
+    import math
+
+    from src.merging.features import BASE_FEATURES
+
+    rows = []
+    for k in range(40):
+        r = {f: 0 for f in BASE_FEATURES}
+        merge = k % 2 == 0
+        r.update(paragraph_between=int(not merge), num_diff=int(not merge and k % 4 == 1), n_between=k % 7,
+                 space_below_a=0.1 + 0.01 * k, aligned=1, hdr_match=int(merge), col_ratio=1.0)
+        rows.append({**r, "label": merge, "lot_rule": ""})
+    m = fit(rows, "base", ["d"])
+    p = predict(m, rows)
+    for r, q in zip(rows, p):
+        logit = math.log(q["p_merge"] / (1 - q["p_merge"])) if 0 < q["p_merge"] < 1 else None
+        if logit is not None and abs(logit) < 8:
+            assert m.baseline + q["evidence_same"] - q["evidence_diff"] == pytest.approx(logit, abs=0.01)
+        if not r["num_diff"]:
+            assert "num_diff" not in q["top_same"] + q["top_diff"]
+    assert "baseline" in m.to_json() and type(m).from_json(json.loads(json.dumps(m.to_json()))).coef == m.coef
