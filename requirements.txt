@@ -3,3 +3,4 @@ numpy>=2.4
 scikit-learn
 pillow>=11
 pytest
+scipy
