@@ -7,6 +7,8 @@ A chain of pieces (A on page p, B on p + 1, ...) becomes one TableItem, the firs
             piece; narrower rows are padded with empty cells. Cell bboxes stay in their own page's
             coordinates.
   children  the later pieces' children (captions, footnotes) move to the merged table
+  annotations  one note (Docling's `misc` kind, see merge_note) says which pages the pieces came from, how many
+            rows each one gave, how many columns each one had and whether those column counts differ
 The later pieces are removed from `tables` and from their parent's `children`; every "#/tables/N"
 reference in the document is renumbered. Nothing else changes.
 """
@@ -20,6 +22,7 @@ import re
 from .features import header_words
 
 REF = re.compile(r"^#/tables/(\d+)$")
+NOTE = "merge_v1"  # name of the merge note in a table's annotations
 
 
 def _header_rows(t: dict) -> set[int]:
@@ -32,10 +35,16 @@ def _empty_cell(row: int, col: int) -> dict:
             "row_header": False, "row_section": False, "fillable": False}
 
 
-def merge_data(head: dict, piece: dict) -> None:
-    """Append piece's rows to head's data (in place)."""
+def repeated_header(head: dict, piece: dict) -> set[int]:
+    """Piece's header rows if they say the same words as head's (they are dropped when merging), else nothing."""
+    words = header_words(piece)
+    return _header_rows(piece) if words is not None and words == header_words(head) else set()
+
+
+def merge_data(head: dict, piece: dict) -> int:
+    """Append piece's rows to head's data (in place). Returns how many rows were added."""
     hd, pd = head["data"], piece["data"]
-    drop = _header_rows(piece) if header_words(piece) is not None and header_words(piece) == header_words(head) else set()
+    drop = repeated_header(head, piece)
     keep_rows = [i for i in range(pd.get("num_rows", 0)) if i not in drop]
     new_index = {old: hd.get("num_rows", 0) + k for k, old in enumerate(keep_rows)}
     ncols = max(hd.get("num_cols", 0), pd.get("num_cols", 0))
@@ -66,6 +75,17 @@ def merge_data(head: dict, piece: dict) -> None:
     hd["grid"] = grid
     hd["num_rows"] = hd.get("num_rows", 0) + len(keep_rows)
     hd["num_cols"] = ncols
+    return len(keep_rows)
+
+
+def merge_note(table: dict) -> dict | None:
+    """The note merge_chains left on a merged table, or None for a table that was not merged:
+    {"pages": first page of each piece, "rows": rows each piece gave, "cols": each piece's own column count,
+    "columns_differ": True if those counts are not all the same}"""
+    for a in table.get("annotations", []):
+        if a.get("kind") == "misc" and NOTE in a["content"]:
+            return a["content"][NOTE]
+    return None
 
 
 def _walk(x, fn):
@@ -92,10 +112,13 @@ def merge_chains(doc: dict, chains: list[list[str]]) -> dict:
     removed: dict[str, str] = {}  # removed piece -> its chain's head
     for chain in chains:
         head = tables[chain[0]]
+        pages = [tables[ref]["prov"][0]["page_no"] for ref in chain]
+        cols = [tables[ref]["data"].get("num_cols", 0) for ref in chain]  # before merging widens the head
+        rows = [head["data"].get("num_rows", 0)]
         for ref in chain[1:]:
             piece = tables[ref]
             head["prov"].extend(piece.get("prov", []))
-            merge_data(head, piece)
+            rows.append(merge_data(head, piece))
             for child in piece.get("children", []):
                 head.setdefault("children", []).append(child)
                 it = index.get(child["$ref"])
@@ -107,6 +130,8 @@ def merge_chains(doc: dict, chains: list[list[str]]) -> dict:
             if parent is not None:
                 parent["children"] = [c for c in parent.get("children", []) if c["$ref"] != ref]
             removed[ref] = chain[0]
+        note = {"pages": pages, "rows": rows, "cols": cols, "columns_differ": len(set(cols)) > 1}
+        head.setdefault("annotations", []).append({"kind": "misc", "content": {NOTE: note}})
     kept = [t for t in out["tables"] if t["self_ref"] not in removed]
     renumber = {t["self_ref"]: f"#/tables/{i}" for i, t in enumerate(kept)}
     renumber.update({ref: renumber[head] for ref, head in removed.items()})  # any stray reference -> merged table

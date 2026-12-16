@@ -1,15 +1,11 @@
-"""Table merging v1 model: one logistic regression over pair features.
-
-Variants, all scored on dev with leave-one-company-out cross-validation:
-  base     the 13 BASE_FEATURES
-  rule     base, then the list-of-tables hard rule overrides the model on the pairs it decides
-  lotfeat  BASE_FEATURES + LOT_FEATURES in the model
+"""Table merging v1 model: one logistic regression over the 13 pair features.
 
 Decision: p = model probability of merge.
   p >= merge_min               -> merge
   keep_below <= p < merge_min  -> pass_on (not merged, marked; D11)
   p < keep_below               -> separate
-The fitted model is saved as JSON (no pickle) and applied with numpy.
+The fitted model is saved as JSON (no pickle) and applied with numpy. Dev is scored with leave-one-company-out
+cross-validation.
 """
 
 from __future__ import annotations
@@ -24,10 +20,7 @@ import numpy as np
 from src.benchmark.tables import BASE_STAGE, GT_FOLDER, NOT_DATA_FILE, json_files, load_not_data, nfc
 from src.filtering.model import content_hash, cv_folds
 
-from .features import BASE_FEATURES, DocIndex, doc_rows
-from .lot import LOT_FEATURES, ListOfTables, pair_lot
-
-VARIANTS = {"base": BASE_FEATURES, "rule": BASE_FEATURES, "lotfeat": BASE_FEATURES + LOT_FEATURES}
+from .features import FEATURES, doc_rows
 
 # Decision thresholds: the one place to set them; copied into the model JSON. Frozen after `tune` on dev.
 THRESHOLDS = {"merge_min": 0.5, "keep_below": 0.3}
@@ -39,7 +32,7 @@ MODEL_NAME = "merge_v1"
 
 
 def load_rows(data_dir: Path, docs: list[str], log=print) -> tuple[dict[str, list[dict]], dict[str, str]]:
-    """{doc: pair rows with base + list-of-tables features and the label (None if undecided / unlabelled)},
+    """{doc: pair rows with the features and the label (None if undecided / unlabelled)},
     {doc: content hash} (for the cross-validation groups)."""
     base_files = json_files(data_dir / BASE_STAGE)
     gt_files = json_files(data_dir / "03_manual_refined" / GT_FOLDER)
@@ -49,18 +42,15 @@ def load_rows(data_dir: Path, docs: list[str], log=print) -> tuple[dict[str, lis
     for doc in docs:
         d = json.loads(base_files[doc].read_text())
         hashes[doc] = content_hash(d)
-        ix = DocIndex(d)
-        lot = ListOfTables.load(data_dir, doc)
         labels = {}
         if doc in gt_files:
             labels = {(p["a"], p["b"]): p.get("merge") for p in json.loads(gt_files[doc].read_text())["pairs"]}
-        rs = doc_rows(doc, d, not_data.get(doc, set()), ix)
+        rs = doc_rows(doc, d, not_data.get(doc, set()))
         for r in rs:
-            r.update(pair_lot(ix, lot, r["a"], r["b"], r["page_a"], r["page_b"]))
             lab = labels.get((r["a"], r["b"]))
             r["label"] = lab if isinstance(lab, bool) else None
         rows[doc] = rs
-        del d, ix
+        del d
         gc.collect()
     log(f"[rows] {sum(len(v) for v in rows.values())} candidate pairs in {len(docs)} docs")
     return rows, hashes
@@ -75,7 +65,6 @@ def matrix(rows: list[dict], feats: list[str]) -> np.ndarray:
 
 @dataclass
 class Model:
-    variant: str
     features: list[str]
     mean: list[float]
     scale: list[float]
@@ -140,52 +129,42 @@ class Model:
         return cls.from_json(json.loads(path.read_text()))
 
 
-def fit(rows: list[dict], variant: str, training_docs: list[str], thresholds: dict | None = None) -> Model:
+def fit(rows: list[dict], training_docs: list[str], thresholds: dict | None = None) -> Model:
     """Fit on the labelled rows (label True / False); unlabelled rows are ignored."""
     from sklearn.linear_model import LogisticRegression
     from sklearn.preprocessing import StandardScaler
 
-    feats = VARIANTS[variant]
     train = [r for r in rows if isinstance(r.get("label"), bool)]
-    x, y = matrix(train, feats), np.array([int(r["label"]) for r in train])
+    x, y = matrix(train, FEATURES), np.array([int(r["label"]) for r in train])
     scaler = StandardScaler().fit(x)
     scale = np.where(scaler.scale_ > 0, scaler.scale_, 1.0)  # a constant column (e.g. never fires) stays 0
     lr = LogisticRegression(C=C, class_weight="balanced", max_iter=MAX_ITER).fit((x - scaler.mean_) / scale, y)
-    return Model(variant, list(feats), scaler.mean_.tolist(), scale.tolist(), lr.coef_[0].tolist(),
+    return Model(list(FEATURES), scaler.mean_.tolist(), scale.tolist(), lr.coef_[0].tolist(),
                  float(lr.intercept_[0]), dict(thresholds or THRESHOLDS), sorted(training_docs))
 
 
 # ---------- decisions ----------
 
 
-def decide(p: float, rule: str, variant: str, thresholds: dict) -> tuple[str, str]:
-    """(decision, decided_by): decision merge / separate / pass_on; decided_by rule / model / pass_on."""
-    if variant == "rule" and rule:
-        return rule, "rule"
+def decide(p: float, thresholds: dict) -> str:
+    """merge / pass_on / separate"""
     if p >= thresholds["merge_min"]:
-        return "merge", "model"
-    if p >= thresholds["keep_below"]:
-        return "pass_on", "pass_on"
-    return "separate", "model"
+        return "merge"
+    return "pass_on" if p >= thresholds["keep_below"] else "separate"
 
 
 def predict(model: Model, rows: list[dict]) -> list[dict]:
-    """The rows with p_merge, decision, decided_by and the evidence breakdown added (copies)."""
-    probs = model.proba(rows)
-    out = []
-    for r, p, ev in zip(rows, probs, model.evidence(rows)):
-        dec, by = decide(float(p), r.get("lot_rule", ""), model.variant, model.thresholds)
-        out.append({**r, "p_merge": round(float(p), 4), "decision": dec, "decided_by": by, **ev})
-    return out
+    """The rows with p_merge, decision and the evidence breakdown added (copies)."""
+    return [{**r, "p_merge": round(float(p), 4), "decision": decide(float(p), model.thresholds), **ev}
+            for r, p, ev in zip(rows, model.proba(rows), model.evidence(rows))]
 
 
-def cross_validate(rows: dict[str, list[dict]], hashes: dict[str, str], variant: str,
-                   thresholds: dict | None = None) -> list[dict]:
+def cross_validate(rows: dict[str, list[dict]], hashes: dict[str, str], thresholds: dict | None = None) -> list[dict]:
     """Leave-one-company-out predictions for every doc (companies sharing a report are one group)."""
     docs = sorted(rows)
     out = []
     for train_docs, held in cv_folds(docs, hashes):
-        m = fit([r for d in train_docs for r in rows[d]], variant, train_docs, thresholds)
+        m = fit([r for d in train_docs for r in rows[d]], train_docs, thresholds)
         for d in held:
             out += predict(m, rows[d])
     return out

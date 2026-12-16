@@ -13,7 +13,7 @@ from collections import defaultdict
 
 from src.benchmark.tables import box, candidate_pairs, page_height, reading_order
 
-BASE_FEATURES = [
+FEATURES = [
     "num_same", "num_diff", "num_b_only",
     "hdr_match", "hdr_mismatch", "col_ratio", "any_empty",
     "heading_between", "paragraph_between", "n_between",
@@ -152,9 +152,9 @@ def pair_features(ix: DocIndex, a: str, b: str) -> dict:
     return f
 
 
-def doc_rows(name: str, doc: dict, skip: set[str] = frozenset(), ix: DocIndex | None = None) -> list[dict]:
-    """One row per candidate pair: ids (doc, a, b, page_a, page_b) and BASE_FEATURES."""
-    ix = ix or DocIndex(doc)
+def doc_rows(name: str, doc: dict, skip: set[str] = frozenset()) -> list[dict]:
+    """One row per candidate pair: ids (doc, a, b, page_a, page_b) and FEATURES."""
+    ix = DocIndex(doc)
     rows = []
     for p in candidate_pairs(doc, skip):
         rows.append({"doc": name, "a": p["a"], "b": p["b"], "page_a": p["page_a"], "page_b": p["page_b"],

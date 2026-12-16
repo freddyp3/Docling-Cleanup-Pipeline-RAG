@@ -1,11 +1,11 @@
 import json
+import math
 
 import pytest
 
 from src.benchmark.tables import GtDoc, predicted_groups, score_doc, table_boxes
-from src.merging.apply import merge_chains
-from src.merging.features import DocIndex, header_words, pair_features, table_number
-from src.merging.lot import ListOfTables, pair_lot
+from src.merging.apply import merge_chains, merge_note
+from src.merging.features import FEATURES, DocIndex, header_words, pair_features, table_number
 from src.merging.model import chains_from, decide, fit, pair_scores, predict
 
 H, W = 800.0, 600.0
@@ -118,34 +118,6 @@ def test_empty_table():
     assert f["any_empty"] == 1 and f["hdr_match"] == f["hdr_mismatch"] == 0 and f["col_ratio"] == 0.0
 
 
-# ---------- list of tables ----------
-
-
-def lot(entries, has_pages=True):
-    return ListOfTables({"has_page_numbers": has_pages, "entries": entries})
-
-
-def test_lot_b_is_new_matches_title_when_number_differs():
-    doc = two_page_doc([["Sample", "Au"], ["S1", "1"]], b_caption="Table 4-3: Gold assay results")
-    entries = [{"number": "4-1", "title": "Drill holes", "pdf_page": 1},
-               {"number": "4-2", "title": "Gold assay results", "pdf_page": 2}]  # list numbers it 4-2
-    f = pair_lot(DocIndex(doc), lot(entries), "#/tables/0", "#/tables/1", 1, 2)
-    assert f["lot_b_is_new"] == 1 and f["lot_rule"] == "separate"
-
-
-def test_lot_new_not_b_and_no_new():
-    doc = two_page_doc([HDR, ["DH-3", "9", "12"]])
-    ix = DocIndex(doc)
-    f = pair_lot(ix, lot([{"number": "4-1", "title": "Drill holes", "pdf_page": 1},
-                          {"number": "4-2", "title": "Assays", "pdf_page": 2}]), "#/tables/0", "#/tables/1", 1, 2)
-    assert f["lot_new_not_b"] == 1 and f["lot_rule"] == ""  # edge case: the rule abstains
-    f = pair_lot(ix, lot([{"number": "4-1", "title": "Drill holes", "pdf_page": 1}]), "#/tables/0", "#/tables/1", 1, 2)
-    assert f["lot_no_new"] == 1 and f["lot_rule"] == "merge"
-    f = pair_lot(ix, lot([{"number": "4-1", "title": "Drill holes", "pdf_page": None}], has_pages=False),
-                 "#/tables/0", "#/tables/1", 1, 2)
-    assert f["lot_unknown"] == 1 and f["lot_rule"] == ""
-
-
 # ---------- merging the JSON ----------
 
 
@@ -180,6 +152,38 @@ def test_merge_keeps_header_when_different_and_pads_columns():
     assert all(len(r) == 4 for r in m["data"]["grid"])
 
 
+def test_merge_note_same_columns():
+    out = merge_chains(three_table_doc(), [["#/tables/0", "#/tables/1"]])
+    assert out["tables"][0]["annotations"] == [{"kind": "misc", "content": {"merge_v1": {
+        "pages": [1, 2], "rows": [3, 2], "cols": [3, 3], "columns_differ": False}}}]  # B gave 2 rows: its header was dropped
+    assert merge_note(out["tables"][1]) is None  # not merged: no note
+
+
+def test_merge_note_different_columns():
+    doc = three_table_doc()  # t2 (page 3) has 2 columns and its own header, which stays
+    note = merge_note(merge_chains(doc, [["#/tables/0", "#/tables/1", "#/tables/2"]])["tables"][0])
+    assert note == {"pages": [1, 2, 3], "rows": [3, 2, 2], "cols": [3, 3, 2], "columns_differ": True}
+
+
+def test_merge_note_keeps_existing_annotations():
+    doc = three_table_doc()
+    doc["tables"][0]["annotations"] = [{"kind": "description", "text": "Drill holes", "provenance": "x"}]
+    t = merge_chains(doc, [["#/tables/0", "#/tables/1"]])["tables"][0]
+    assert t["annotations"][0]["kind"] == "description" and merge_note(t)["pages"] == [1, 2]
+
+
+def test_merge_keeps_captions_and_footnotes():
+    doc = two_page_doc([HDR, ["DH-3", "9", "12"]], b_caption="Table 4-1 (continued)")
+    doc["texts"].append(text(12, 2, "* from surface", "footnote", parent="#/tables/1"))
+    doc["tables"][1]["children"].append({"$ref": "#/texts/12"})
+    doc["tables"][1]["footnotes"] = [{"$ref": "#/texts/12"}]
+    out = merge_chains(doc, [["#/tables/0", "#/tables/1"]])
+    t = out["tables"][0]
+    assert t["captions"] == [{"$ref": "#/texts/0"}] and t["footnotes"] == [{"$ref": "#/texts/12"}]
+    assert [c["$ref"] for c in t["children"]] == ["#/texts/0", "#/texts/9", "#/texts/12"]  # B's caption stays, as a child
+    assert [x["text"] for x in out["texts"]] == [x["text"] for x in doc["texts"]]
+
+
 def test_benchmark_reads_merged_output():
     doc = three_table_doc()
     out = merge_chains(doc, [["#/tables/0", "#/tables/1"]])
@@ -201,11 +205,7 @@ def test_no_chains_is_identity():
 
 def test_decide():
     th = {"merge_min": 0.6, "keep_below": 0.3}
-    assert decide(0.7, "", "base", th) == ("merge", "model")
-    assert decide(0.5, "", "base", th) == ("pass_on", "pass_on")
-    assert decide(0.1, "", "base", th) == ("separate", "model")
-    assert decide(0.1, "merge", "rule", th) == ("merge", "rule")
-    assert decide(0.1, "merge", "base", th) == ("separate", "model")  # only the rule variant uses the rule
+    assert [decide(p, th) for p in (0.7, 0.6, 0.5, 0.3, 0.1)] == ["merge", "merge", "pass_on", "pass_on", "separate"]
 
 
 def test_chains_from_joins_consecutive_merges():
@@ -217,35 +217,29 @@ def test_chains_from_joins_consecutive_merges():
 
 
 def test_fit_predict_separates_obvious_cases():
-    from src.merging.features import BASE_FEATURES
-
     def row(merge):
-        r = {f: 0 for f in BASE_FEATURES}
+        r = {f: 0 for f in FEATURES}
         r.update(paragraph_between=int(not merge), n_between=0 if merge else 5, space_below_a=0.1 if merge else 0.5,
                  aligned=1, hdr_match=int(merge), col_ratio=1.0)
-        return {**r, "label": merge, "lot_rule": ""}
+        return {**r, "label": merge}
     rows = [row(True)] * 20 + [row(False)] * 20
-    m = fit(rows, "base", ["d"])
+    m = fit(rows, ["d"])
     preds = predict(m, rows)
     s = pair_scores(preds)
     assert s["f1"] == 1.0
     assert preds[0]["evidence_same"] > 0 and preds[-1]["evidence_diff"] > 0
-    assert m.to_json()["name"] == "merge_v1"
+    assert m.to_json()["name"] == "merge_v1" and m.features == FEATURES and len(FEATURES) == 13
 
 
 def test_evidence_adds_up_to_the_logit_and_absent_features_count_zero():
-    import math
-
-    from src.merging.features import BASE_FEATURES
-
     rows = []
     for k in range(40):
-        r = {f: 0 for f in BASE_FEATURES}
+        r = {f: 0 for f in FEATURES}
         merge = k % 2 == 0
         r.update(paragraph_between=int(not merge), num_diff=int(not merge and k % 4 == 1), n_between=k % 7,
                  space_below_a=0.1 + 0.01 * k, aligned=1, hdr_match=int(merge), col_ratio=1.0)
-        rows.append({**r, "label": merge, "lot_rule": ""})
-    m = fit(rows, "base", ["d"])
+        rows.append({**r, "label": merge})
+    m = fit(rows, ["d"])
     p = predict(m, rows)
     for r, q in zip(rows, p):
         logit = math.log(q["p_merge"] / (1 - q["p_merge"])) if 0 < q["p_merge"] < 1 else None
