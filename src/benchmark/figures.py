@@ -9,6 +9,8 @@ Prediction: a stage folder of DoclingDocument JSONs (01_raw_docling, 02_post_pro
 or a method's output). A picture counts as removed if content_layer == "furniture".
 If the picture carries a classification annotation, its first class is the predicted
 category (used for per-category precision).
+
+False positive rate (fpr): of all real figures, the share that was wrongly removed = FP / (FP + TN).
 """
 
 from __future__ import annotations
@@ -54,8 +56,9 @@ class Counts:
         r = self.tp / (self.tp + self.fn) if self.tp + self.fn else None
         f1_den = 2 * self.tp + self.fp + self.fn
         f1 = 2 * self.tp / f1_den if f1_den else None
+        fpr = self.fp / (self.fp + self.tn) if self.fp + self.tn else None
         acc = (self.tp + self.tn) / self.n if self.n else None
-        return {"precision": p, "recall": r, "f1": f1, "accuracy": acc}
+        return {"precision": p, "recall": r, "f1": f1, "fpr": fpr, "accuracy": acc}
 
 
 @dataclass
@@ -162,14 +165,14 @@ def print_report(split: str, docs: list[str], gt: dict, results: list[StageResul
         + "  (positive class = removed = any furniture category)"
     )
     log("")
-    header = f"{'stage':<22}{'TP':>6}{'FP':>6}{'FN':>6}{'TN':>6}  {'P':>6} {'R':>6} {'F1':>6} {'Acc':>6}"
+    header = f"{'stage':<22}{'TP':>6}{'FP':>6}{'FN':>6}{'TN':>6}  {'P':>6} {'R':>6} {'F1':>6} {'FPR':>6} {'Acc':>6}"
     log(header)
     log("-" * len(header))
     for r in results:
         c, m = r.overall, r.overall.metrics()
         log(
             f"{r.stage:<22}{c.tp:>6}{c.fp:>6}{c.fn:>6}{c.tn:>6}  "
-            f"{fmt(m['precision']):>6} {fmt(m['recall']):>6} {fmt(m['f1']):>6} {fmt(m['accuracy']):>6}"
+            f"{fmt(m['precision']):>6} {fmt(m['recall']):>6} {fmt(m['f1']):>6} {fmt(m['fpr']):>6} {fmt(m['accuracy']):>6}"
         )
     log("")
     log("By category (recall = share of that category the stage removed; precision only if the stage predicts categories)")
@@ -186,7 +189,7 @@ def print_report(split: str, docs: list[str], gt: dict, results: list[StageResul
 def write_csvs(out_dir: Path, split: str, results: list[StageResult]) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     count_cols = ["tp", "fp", "fn", "tn"]
-    metric_cols = ["precision", "recall", "f1", "accuracy"]
+    metric_cols = ["precision", "recall", "f1", "fpr", "accuracy"]
 
     summary = out_dir / f"figures_{split}_summary.csv"
     with summary.open("w", newline="") as f:

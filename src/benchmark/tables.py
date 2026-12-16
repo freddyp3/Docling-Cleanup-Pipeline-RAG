@@ -20,7 +20,9 @@ bbox IoU (at least MIN_IOU), and consecutive provs give the predicted pairs. A t
 prov predicts nothing, so 01_raw_docling and 02_post_processed predict no merges.
 
 Metrics:
-  pairs   TP / FP / FN, precision, recall, F1 on merge pairs
+  pairs   TP / FP / FN, precision, recall, F1 on merge pairs. TN = separate pairs ("merge": false) left alone.
+          False positive rate (fpr): of all separate pairs, the share that was wrongly merged = FP / (FP + TN).
+          Merging two tables that are not a candidate pair is an FP too.
   chains  a chain is one logical table, i.e. the pieces joined by ground-truth merge pairs
           (2 or more pieces). A chain is exact if one predicted table covers exactly its pieces.
           chain accuracy = exact chains / chains.
@@ -48,6 +50,9 @@ BASE_STAGE = "02_post_processed"
 GT_FOLDER = "tables"
 NOT_DATA_FILE = "tables_not_data.json"
 MIN_IOU = 0.5
+
+COUNT_COLS = ["tp", "fp", "fn", "tn", "chains", "chains_exact"]
+METRIC_COLS = ["precision", "recall", "f1", "fpr", "chain_accuracy"]
 
 Pair = tuple[str, str]
 
@@ -139,6 +144,7 @@ class GtDoc:
     tables: dict[str, list[tuple[int, tuple]]]  # 02 table ref -> [(page, box)]
     undecided: set[Pair] = field(default_factory=set)  # only with decided_only
     not_data: set[str] = field(default_factory=set)  # refs of tables that are not data tables
+    separate: set[Pair] = field(default_factory=set)  # pairs decided as not a merge
 
     @property
     def chains(self) -> list[frozenset[str]]:
@@ -170,12 +176,17 @@ class Counts:
     tp: int = 0
     fp: int = 0
     fn: int = 0
+    tn: int = 0
     chains: int = 0
     chains_exact: int = 0
 
     def add(self, other: "Counts") -> None:
-        for k in ("tp", "fp", "fn", "chains", "chains_exact"):
+        for k in COUNT_COLS:
             setattr(self, k, getattr(self, k) + getattr(other, k))
+
+    @property
+    def n(self) -> int:
+        return self.tp + self.fp + self.fn + self.tn
 
     def metrics(self) -> dict[str, float | None]:
         p = self.tp / (self.tp + self.fp) if self.tp + self.fp else None
@@ -185,6 +196,7 @@ class Counts:
             "precision": p,
             "recall": r,
             "f1": 2 * self.tp / f1_den if f1_den else None,
+            "fpr": self.fp / (self.fp + self.tn) if self.fp + self.tn else None,
             "chain_accuracy": self.chains_exact / self.chains if self.chains else None,
         }
 
@@ -230,8 +242,14 @@ def load_ground_truth(gt_dir: Path, base_dir: Path, docs: list[str], decided_onl
             for ref in (p["a"], p["b"]):
                 if ref not in boxes:
                     raise SystemExit(f"{doc}: labelled table {ref} not in {base_dir.name}")
-        gt[doc] = GtDoc({(p["a"], p["b"]) for p in labels if p.get("merge") is True}, len(labels) - len(undecided), boxes,
-                        {(p["a"], p["b"]) for p in undecided}, skip)
+        gt[doc] = GtDoc(
+            pairs={(p["a"], p["b"]) for p in labels if p.get("merge") is True},
+            n_candidates=len(labels) - len(undecided),
+            tables=boxes,
+            undecided={(p["a"], p["b"]) for p in undecided},
+            not_data=skip,
+            separate={(p["a"], p["b"]) for p in labels if p.get("merge") is False},
+        )
     return gt
 
 
@@ -271,7 +289,8 @@ def predicted_groups(stage_doc: dict, base: dict[str, list[tuple[int, tuple]]], 
 def score_doc(truth: GtDoc, groups: list[list[str]]) -> tuple[Counts, list[tuple[str, str, str]]]:
     pred = {(a, b) for g in groups for a, b in zip(g, g[1:]) if a not in truth.not_data and b not in truth.not_data}
     pred -= truth.undecided
-    c = Counts(tp=len(pred & truth.pairs), fp=len(pred - truth.pairs), fn=len(truth.pairs - pred))
+    c = Counts(tp=len(pred & truth.pairs), fp=len(pred - truth.pairs), fn=len(truth.pairs - pred),
+               tn=len(truth.separate - pred))
     gold_chains = truth.chains
     pred_sets = {frozenset(g) for g in groups}
     c.chains = len(gold_chains)
@@ -311,20 +330,19 @@ def print_report(split: str, docs: list[str], gt: dict[str, GtDoc], results: lis
     if n_open:
         log(f"Not scored: {n_open} undecided pairs (--decided-only)")
     log("")
-    header = f"{'stage':<22}{'TP':>6}{'FP':>6}{'FN':>6}  {'P':>6} {'R':>6} {'F1':>6}  {'chains':>6} {'exact':>6} {'ChAcc':>6}"
+    header = (
+        f"{'stage':<22}{'TP':>6}{'FP':>6}{'FN':>6}{'TN':>6}  "
+        f"{'P':>6} {'R':>6} {'F1':>6} {'FPR':>6}  {'chains':>6} {'exact':>6} {'ChAcc':>6}"
+    )
     log(header)
     log("-" * len(header))
     for r in results:
         c, m = r.overall, r.overall.metrics()
         log(
-            f"{r.stage:<22}{c.tp:>6}{c.fp:>6}{c.fn:>6}  "
-            f"{fmt(m['precision']):>6} {fmt(m['recall']):>6} {fmt(m['f1']):>6}  "
+            f"{r.stage:<22}{c.tp:>6}{c.fp:>6}{c.fn:>6}{c.tn:>6}  "
+            f"{fmt(m['precision']):>6} {fmt(m['recall']):>6} {fmt(m['f1']):>6} {fmt(m['fpr']):>6}  "
             f"{c.chains:>6} {c.chains_exact:>6} {fmt(m['chain_accuracy']):>6}"
         )
-
-
-COUNT_COLS = ["tp", "fp", "fn", "chains", "chains_exact"]
-METRIC_COLS = ["precision", "recall", "f1", "chain_accuracy"]
 
 
 def write_csvs(out_dir: Path, split: str, results: list[StageResult]) -> list[Path]:

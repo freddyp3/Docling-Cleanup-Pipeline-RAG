@@ -25,10 +25,10 @@ def add_common_args(p: argparse.ArgumentParser) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(prog="python -m src.benchmark")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    add_common_args(sub.add_parser("figures", help="figure filtering: precision / recall / F1 / accuracy on removed figures"))
+    add_common_args(sub.add_parser("figures", help="figure filtering: precision / recall / F1 / false positive rate / accuracy"))
     add_common_args(sub.add_parser("captions", help="caption assignment: correct / wrong / missing / extra / correct_none, accuracy"))
 
-    tp = sub.add_parser("tables", help="table merging: precision / recall / F1 on merge pairs, chain accuracy")
+    tp = sub.add_parser("tables", help="table merging: precision / recall / F1 / false positive rate on pairs, chain accuracy")
     add_common_args(tp)
     tp.add_argument("--decided-only", action="store_true", help="score only pairs with a decision; skip undecided / on-hold pairs")
 

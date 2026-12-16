@@ -207,3 +207,73 @@ def test_pairs_touching_not_data_tables_are_not_scored(data):
     (perfect,) = go(data, ["perfect"])
     c = perfect.overall
     assert (c.tp, c.fp, c.fn, c.chains, c.chains_exact) == (1, 0, 0, 1, 1)
+
+
+# ---------- false positive rate ----------
+# GT_PAIRS has two separate pairs, 2-3 and 3-4; "method" merges 3-4.
+
+
+def counts(result) -> tuple[int, int, int, int]:
+    c = result.overall
+    return c.tp, c.fp, c.fn, c.tn
+
+
+def fpr(result) -> float | None:
+    return result.overall.metrics()["fpr"]
+
+
+def relabel(changes: dict[tuple[int, int], bool | None]) -> list[tuple]:
+    """GT_PAIRS with other labels for some pairs, given by table numbers."""
+    changes = {(f"#/tables/{a}", f"#/tables/{b}"): m for (a, b), m in changes.items()}
+    return [(a, b, changes.get((a, b), m)) for a, b, m in GT_PAIRS]
+
+
+def test_false_positive_rate_hand_computed(data):
+    post, method, perfect = go(data, ["02_post_processed", "method", "perfect"])
+    assert (counts(post), fpr(post)) == ((0, 0, 3, 2), 0.0)
+    assert (counts(method), fpr(method)) == ((1, 1, 2, 1), 0.5)  # 1 of the 2 separate pairs merged
+    assert (counts(perfect), fpr(perfect)) == ((3, 0, 0, 2), 0.0)
+
+
+def test_false_positive_rate_is_undefined_without_separate_pairs(data):
+    write_gt(data, "d1", [p for p in GT_PAIRS if p[2]])
+    (perfect,) = go(data, ["perfect"])
+    assert fpr(perfect) is None
+
+
+def test_false_positive_rate_counts_decided_pairs_only(data):
+    def score(changes):
+        write_gt(data, "d1", relabel(changes))
+        return run(data, data / "splits.json", "dev", ["method"], data / "out", log=lambda *_: None, decided_only=True)[0]
+
+    assert fpr(score({(2, 3): None})) == 1.0  # 3-4 is the only separate pair left, and it was merged
+    assert fpr(score({(3, 4): None})) == 0.0  # the wrong merge is on an undecided pair: ignored
+    assert fpr(score({(2, 3): None, (3, 4): None})) is None
+
+
+def test_false_positive_rate_leaves_out_tables_that_are_not_data_tables(data):
+    # t2 is a table of contents: the separate pair 2-3 goes, 3-4 stays
+    (data / "03_manual_refined" / "tables_not_data.json").write_text(json.dumps(
+        {"about": "", "docs": {"d1": {"#/tables/2": {"kind": "toc", "page": 3}}}}))
+    (method,) = go(data, ["method"])
+    assert (method.overall.fp, method.overall.tn, fpr(method)) == (1, 0, 1.0)
+
+
+def test_merge_of_tables_that_are_no_candidate_pair_is_a_false_positive(data):
+    # t0 (p1) joined straight to t2 (p3): never a pair to decide, still a wrong merge, so the rate stays within 0-1
+    write(data, "skips", "d1", document([table(0, prov(1, 500, 780), prov(3, 40, 300))]))
+    (skips,) = go(data, ["skips"])
+    assert (counts(skips), fpr(skips)) == ((0, 1, 3, 2), pytest.approx(1 / 3))
+
+
+def test_false_positive_rate_in_printed_table_and_csvs(data):
+    lines: list[str] = []
+    run(data, data / "splits.json", "dev", ["method"], data / "out", log=lines.append)
+    header = next(line for line in lines if line.startswith("stage"))
+    row = next(line for line in lines if line.startswith("method "))
+    assert dict(zip(header.split(), row.split())) == {
+        "stage": "method", "TP": "1", "FP": "1", "FN": "2", "TN": "1", "P": "0.500", "R": "0.333", "F1": "0.400",
+        "FPR": "0.500", "chains": "2", "exact": "0", "ChAcc": "0.000"}
+    for name in ("tables_dev_summary", "tables_dev_by_doc"):
+        (r,) = csv.DictReader((data / "out" / f"{name}.csv").open())
+        assert (r["tn"], r["fpr"]) == ("1", "0.5"), name

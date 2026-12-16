@@ -119,3 +119,38 @@ def test_no_ground_truth_errors(data):
     (data / "splits.json").write_text(json.dumps({"dev": ["nope"], "test": []}))
     with pytest.raises(SystemExit, match="no reviewed pictures"):
         go(data)
+
+
+# ---------- false positive rate ----------
+
+
+def printed_row(lines: list[str], stage: str) -> dict[str, str]:
+    """The stage's row of the printed overall table, as {column: value}."""
+    header = next(line for line in lines if line.startswith("stage"))
+    row = next(line for line in lines if line.startswith(stage + " "))
+    return dict(zip(header.split(), row.split()))
+
+
+def test_false_positive_rate_hand_computed():
+    # 4 real figures (fp + tn), 1 of them removed; the furniture (tp, fn) plays no part
+    assert Counts(tp=6, fp=1, fn=2, tn=3).metrics()["fpr"] == 0.25
+    assert Counts(tp=6, fp=0, fn=2, tn=4).metrics()["fpr"] == 0.0
+    assert Counts(tp=6, fp=0, fn=2, tn=0).metrics()["fpr"] is None  # no real figures: undefined
+
+
+def test_false_positive_rate_in_printed_table_and_csvs(data):
+    # d1: 4 real figures (1 removed) and a logo (removed). d3: only a logo, so that doc has no rate.
+    write_gt(data, "d1", {0: "none", 1: "none", 2: "none", 3: "none", 4: "logo"})
+    write_gt(data, "d3", {0: "logo"})
+    write_stage(data, "m", "d1", [pic(0, "furniture"), pic(1, "body"), pic(2, "body"), pic(3, "body"), pic(4, "furniture")])
+    write_stage(data, "m", "d3", [pic(0, "furniture")])
+    (data / "splits.json").write_text(json.dumps({"dev": ["d1", "d3"], "test": []}))
+    lines: list[str] = []
+    run(data, data / "splits.json", "dev", ["m"], data / "out", log=lines.append)
+
+    assert printed_row(lines, "m") == {"stage": "m", "TP": "2", "FP": "1", "FN": "0", "TN": "3",
+                                       "P": "0.667", "R": "1.000", "F1": "0.800", "FPR": "0.250", "Acc": "0.833"}
+    (summary,) = csv.DictReader((data / "out" / "figures_dev_summary.csv").open())
+    assert summary["fpr"] == "0.25"
+    by_doc = {r["doc"]: r["fpr"] for r in csv.DictReader((data / "out" / "figures_dev_by_doc.csv").open())}
+    assert by_doc == {"d1": "0.25", "d3": ""}
