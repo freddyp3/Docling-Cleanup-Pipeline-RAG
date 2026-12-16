@@ -1,12 +1,21 @@
-"""CLI for caption correction v1.
+"""CLI for caption correction.
 
-python -m src.captioning --split dev|test|all [--input 01_raw_docling] [--out 05_caption_v1] [--data benchmark_data]
+v1, the rules:
+python -m src.captioning rules --split dev|test|all [--input 01_raw_docling] [--out 05_caption_v1]
+  Ablation switches (each turns one rule off): --no-body-filter --no-side-pref --no-sure-first
+  --no-share-groups --no-join --no-table-exclusion --no-short-titles --no-skip-notes --no-note-filter
+  --no-repeat-filter --assignment greedy --fallback keep_all|none. --cross-page turns on an
+  experimental rule (off by default). --identity writes the input captions back unchanged (round-trip check).
 
-Ablation switches (each turns one rule off): --no-body-filter --no-side-pref --no-sure-first
---no-share-groups --no-join --no-table-exclusion --no-short-titles --no-skip-notes --no-note-filter
---no-repeat-filter --assignment greedy --fallback keep_all|none. --cross-page turns on an
-experimental rule (off by default). --identity writes the input
-captions back unchanged (round-trip check).
+v2, the model:
+python -m src.captioning features --split dev        # pair table -> <data>/features/captions_dev_pairs.csv
+python -m src.captioning compare  --split dev        # models and features compared -> results/captions_v2/
+python -m src.captioning run      --split dev|test   # corrected documents -> <data>/05_caption_v2/
+
+`run --split dev` predicts each company with a model trained on the others. `run --split test` uses one model trained
+on all of dev. Both save that final model to models/caption_v2.json in the repo (--model FILE to change it; with another --data
+folder it goes to <data>/models/ instead, so a trial run can't overwrite the real model).
+Common options: --data DIR (default benchmark_data), --splits FILE (default splits.json).
 """
 
 from __future__ import annotations
@@ -17,9 +26,14 @@ import unicodedata
 from collections import Counter
 from pathlib import Path
 
+from . import compare
+from . import model as M
 from .assign import Options, correct
+from .compare import write_csv
+from .pairs import FEATURES, TESTED
 
 REPO = Path(__file__).resolve().parents[2]
+DATA = REPO / "benchmark_data"
 
 
 def nfc(s: str) -> str:
@@ -61,13 +75,37 @@ def run(data: Path, split: str, input_stage: str, out_stage: str, splits: Path, 
     return total
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(prog="python -m src.captioning", description="Caption correction v1")
+def run_v2(data: Path, split: str, input_stage: str, out_stage: str, splits: Path, model_path: Path, log=print) -> Counter:
+    """Write the corrected documents and caption_v2_predictions.csv (one row per picture)."""
+    in_dir, out_dir = data / input_stage, data / out_stage  # an absolute path replaces data
+    files, docs, dev = {nfc(p.stem): p for p in sorted(in_dir.glob("*.json"))}, load_split(splits, split), load_split(splits, "dev")
+    missing = [d for d in docs if d not in files]
+    if missing:
+        raise SystemExit(f"{len(missing)} docs of split '{split}' not in {in_dir}: {missing[:3]}")
+    rows, _, hashes = M.load_rows(data, dev)
+    final = M.fit([r for d in dev for r in rows[d]], training_docs=dev)
+    log(f"[model] {final.save(model_path)}")
+    model_for = {d: final for d in docs}
+    if split == "dev":
+        for train, held in M.folds(rows, hashes):
+            model_for.update(dict.fromkeys(held, M.fit([r for d in train for r in rows[d]], training_docs=train)))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    predictions = []
+    for d in docs:
+        fixed, preds = M.correct(json.loads(files[d].read_text()), model_for[d], d)
+        (out_dir / files[d].name).write_text(json.dumps(fixed, ensure_ascii=False))
+        predictions += preds
+    write_csv(out_dir / f"{M.MODEL_NAME}_predictions.csv", predictions, keep_other_docs=True)
+    counts = Counter(p["decision"] for p in predictions)
+    log(f"Split {split}: {len(docs)} docs, {in_dir.name} -> {out_dir}")
+    log("  " + ", ".join(f"{k} {counts[k]}" for k in ("caption", "pass_on", "none", "not_a_figure")))
+    return counts
+
+
+def add_rules_args(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--split", choices=["dev", "test", "all"], required=True)
     ap.add_argument("--input", default="01_raw_docling", help="input stage folder, relative to --data or absolute")
     ap.add_argument("--out", default="05_caption_v1", help="output folder, relative to --data or absolute")
-    ap.add_argument("--data", type=Path, default=REPO / "benchmark_data")
-    ap.add_argument("--splits", type=Path, default=REPO / "splits.json")
     ap.add_argument("--max-gap", type=float, default=Options.max_gap)
     ap.add_argument("--no-body-filter", action="store_true")
     ap.add_argument("--no-side-pref", action="store_true")
@@ -84,8 +122,10 @@ def main() -> None:
     ap.add_argument("--cross-page", action="store_true",
                     help="experimental: link a caption at the end of a page to the picture at the top of the next page")
     ap.add_argument("--identity", action="store_true", help="write the input captions back unchanged")
-    a = ap.parse_args()
-    opt = Options(
+
+
+def rules_options(a: argparse.Namespace) -> Options:
+    return Options(
         max_gap=a.max_gap,
         body_filter=not a.no_body_filter,
         side_pref=not a.no_side_pref,
@@ -102,7 +142,40 @@ def main() -> None:
         cross_page=a.cross_page,
         identity=a.identity,
     )
-    run(a.data, a.split, a.input, a.out, a.splits, opt)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(prog="python -m src.captioning", description="Caption correction")
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--data", type=Path, default=DATA)
+    common.add_argument("--splits", type=Path, default=REPO / "splits.json")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    add_rules_args(sub.add_parser("rules", parents=[common], help="v1: rules"))
+    f = sub.add_parser("features", parents=[common], help="v2: one row of features per picture and candidate, as a CSV")
+    f.add_argument("--split", choices=["dev"], default="dev", help="dev only: the rows carry the true captions")
+    f.add_argument("--out", type=Path, default=None, help="default: <data>/features/captions_dev_pairs.csv")
+    c = sub.add_parser("compare", parents=[common], help="v2: compare models, features and cutoffs on dev")
+    c.add_argument("--split", choices=["dev"], default="dev", help="dev only: never compared on test")
+    c.add_argument("--out", type=Path, default=REPO / "results" / "captions_v2")
+    r = sub.add_parser("run", parents=[common], help="v2: write the corrected documents")
+    r.add_argument("--split", choices=["dev", "test"], required=True)
+    r.add_argument("--input", default="01_raw_docling", help="input stage folder, relative to --data or absolute")
+    r.add_argument("--out", default="05_caption_v2", help="output folder, relative to --data or absolute")
+    r.add_argument("--model", type=Path, default=None, help="where to save the final model (default: models/caption_v2.json)")
+    a = ap.parse_args()
+    if a.cmd == "rules":
+        run(a.data, a.split, a.input, a.out, a.splits, rules_options(a))
+    elif a.cmd == "features":
+        rows, _, _ = M.load_rows(a.data, load_split(a.splits, "dev"))
+        table = [{k: r[k] for k in ("doc", "page", "picture", "refs", "label", *FEATURES, *TESTED)} for d in rows for r in rows[d]]
+        out = a.out or a.data / "features" / "captions_dev_pairs.csv"
+        write_csv(out, table)
+        print(f"[csv] {out} ({len(table)} pairs)")
+    elif a.cmd == "compare":
+        compare.run(a.data, load_split(a.splits, "dev"), a.out)
+    else:
+        home = REPO if a.data.resolve() == DATA else a.data
+        run_v2(a.data, a.split, a.input, a.out, a.splits, a.model or home / "models" / f"{M.MODEL_NAME}.json")
 
 
 if __name__ == "__main__":

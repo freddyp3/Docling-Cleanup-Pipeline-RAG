@@ -1,4 +1,4 @@
-"""Black-box spec tests for caption correction v1 (python -m src.captioning).
+"""Black-box spec tests for caption correction v1 (python -m src.captioning rules).
 
 Written from the specification only.
 Each test builds small hand-made DoclingDocument JSON files in a tmp dir and runs the CLI on them.
@@ -109,7 +109,7 @@ def run_cli(tmp: Path, docs: list[Doc], out="out", extra=()) -> dict[str, dict]:
     splits = tmp / "splits.json"
     splits.write_text(json.dumps({"dev": [d.name for d in docs], "test": []}))
     proc = subprocess.run(
-        [sys.executable, "-m", "src.captioning", "--split", "dev", "--data", str(tmp),
+        [sys.executable, "-m", "src.captioning", "rules", "--split", "dev", "--data", str(tmp),
          "--input", "in", "--out", out, "--splits", str(splits), *extra],
         cwd=REPO, capture_output=True, text=True,
     )
