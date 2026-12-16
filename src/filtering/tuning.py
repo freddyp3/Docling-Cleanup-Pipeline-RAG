@@ -1,8 +1,9 @@
-"""threshold sweep (tune) and feature ablation (ablate), dev only.
+"""threshold sweep (tune) and feature ablation (ablate), dev only, and the cutoff curve (cutoffs).
 
-Both use leave-one-company-out probabilities, computed exactly as `figures --split dev --cv company`
-does (same folds, same fits, unrounded), and score them in memory with the dev benchmark's
-definitions (src.benchmark.figures Counts / CategoryCounts); pass_on counts as kept.
+tune and ablate use leave-one-company-out probabilities, computed exactly as `figures --split dev --cv company`
+does (same folds, same fits, unrounded). cutoffs trains nothing: it reads the probabilities a stage already saved,
+so it also works for test. All three score in memory with the benchmark's definitions
+(src.benchmark.figures Counts / CategoryCounts); pass_on counts as kept.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import numpy as np
 from src.benchmark.figures import CategoryCounts, Counts, load_ground_truth
 from src.review_tool import FURNITURE_CATEGORIES
 
+from .apply import PREDICTIONS_CSV
 from .features import load_keywords
 from .model import (
     CATEGORIES,
@@ -34,6 +36,7 @@ from .model import (
 MIN_CONF_GRID = (0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
 MARGIN_GRID = (0.0, 0.05, 0.1, 0.2, 0.3, 0.5)
 KEEP_BELOW_GRID = (0.3, 0.4, 0.5, 0.6)
+CUTOFF_GRID = tuple(round(0.05 * i, 2) for i in range(1, 20))  # 0.05, 0.10 ... 0.95
 N_TOP = 5  # settings listed per objective in the summary
 
 
@@ -42,7 +45,7 @@ N_TOP = 5  # settings listed per objective in the summary
 
 @dataclass
 class OOF:
-    """Out-of-fold probabilities of the reviewed pictures: p[i, j] = P(CATEGORIES[j]) for picture i."""
+    """Probabilities of the reviewed pictures (out-of-fold on dev): p[i, j] = P(CATEGORIES[j]) for picture i."""
 
     keys: list[tuple[str, str]]  # (doc, ref)
     truth: np.ndarray  # labels
@@ -313,3 +316,46 @@ def ablate(data_dir: Path, docs: list[str], out_dir: Path, log=print) -> tuple[P
     md.write_text("\n".join(lines) + "\n")
     log(f"[ablate] {len(rows)} runs -> {csv_path}, {md}")
     return csv_path, md
+
+
+# ---------- cutoffs ----------
+
+
+def load_saved(data_dir: Path, stage_dir: Path, docs: list[str]) -> OOF:
+    """Labels and saved probabilities (the stage's predictions CSV, 4 decimals) of every reviewed picture of docs."""
+    pred_csv = stage_dir / PREDICTIONS_CSV
+    if not pred_csv.exists():
+        raise SystemExit(f"missing predictions file: {pred_csv}")
+    with pred_csv.open() as f:
+        saved = {(r["doc"], r["ref"]): [float(r[f"p_{c}"]) for c in CATEGORIES] for r in csv.DictReader(f)}
+    gt = load_ground_truth(data_dir / "03_manual_refined" / "annotations", docs)
+    labels = {(doc, ref): label for doc, truth in gt.items() for ref, label in truth.items()}
+    missing = [k for k in labels if k not in saved]
+    if missing:
+        raise SystemExit(f"{pred_csv}: no prediction for {len(missing)} reviewed pictures, e.g. {missing[0]}")
+    return OOF(list(labels), np.array(list(labels.values()), dtype=object), np.array([saved[k] for k in labels]))
+
+
+def cutoff_rows(oof: OOF) -> list[dict]:
+    """Remove vs keep at the frozen v1 cutoffs, then with the same cutoff (min_conf) for all four kinds.
+
+    The margin rule stays as it is. fpr is the false positive rate: real figures wrongly removed / all real figures.
+    """
+    settings = [("v1", MIN_CONF)] + [(cut, {c: cut for c in CATEGORIES}) for cut in CUTOFF_GRID]
+    rows = []
+    for name, min_conf in settings:
+        s = score(oof, min_conf, MARGIN, KEEP_BELOW)
+        real_figures = s["fp"] + s["tn"]
+        rows.append({
+            "cutoff": name, "tp": s["tp"], "fp": s["fp"], "fn": s["fn"], "tn": s["tn"],
+            "recall": s["R"], "fpr": s["fp"] / real_figures if real_figures else None, "precision": s["P"], "f1": s["F1"],
+        })  # fmt: skip
+    return rows
+
+
+def cutoffs(data_dir: Path, stage_dir: Path, docs: list[str], out: Path, log=print) -> list[dict]:
+    rows = cutoff_rows(load_saved(data_dir, stage_dir, docs))
+    _write_csv(out, rows)
+    v1 = rows[0]
+    log(f"[cutoffs] {out}: {len(CUTOFF_GRID)} cutoffs + v1 (TP {v1['tp']}, FP {v1['fp']}, FN {v1['fn']}, TN {v1['tn']})")
+    return rows

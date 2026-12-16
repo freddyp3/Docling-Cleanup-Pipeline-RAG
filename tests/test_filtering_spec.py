@@ -376,7 +376,8 @@ def test_model_is_json_not_pickle(env):
 def test_model_contents(env):
     m = json.loads((env["data"] / "models" / "filter_v1.json").read_text())
     th = m["thresholds"]
-    frozen = {"header_footer": (0.3, 0.1), "logo": (0.5, 0.1), "other": (0.5, 0.2), "decorative": (0.3, 0.2)}
+    # logo min_conf: 0.5 until 2026-12-16, then 0.8 (src/filtering/README.md, Decision rule)
+    frozen = {"header_footer": (0.3, 0.1), "logo": (0.8, 0.1), "other": (0.5, 0.2), "decorative": (0.3, 0.2)}
     for c, (mc, mg) in frozen.items():
         assert th["min_conf"][c] == pytest.approx(mc), c
         assert th["margin"][c] == pytest.approx(mg), c

@@ -7,6 +7,7 @@ python -m src.filtering figures --split dev|test|all [--input DIR] [--out DIR] [
 python -m src.filtering errors --stage DIR --split dev [--out CSV]
 python -m src.filtering tune --split dev [--out DIR]
 python -m src.filtering ablate --split dev [--out DIR]
+python -m src.filtering cutoffs --stage DIR --split dev|test [--out CSV]
 
 Common options: --data DIR (default benchmark_data), --splits FILE (default splits.json).
 """
@@ -55,6 +56,10 @@ def main() -> None:
         x = sub.add_parser(name, help=desc)
         x.add_argument("--split", choices=("dev",), default="dev", help="dev only: never run on test")
         x.add_argument("--out", type=Path, default=None, help=f"default: <data>/features/{default}/")
+    k = sub.add_parser("cutoffs", help="recall and false positive rate per cutoff, from a stage's saved probabilities")
+    k.add_argument("--stage", required=True, help="stage folder with a predictions CSV, relative to --data or absolute")
+    k.add_argument("--split", choices=("dev", "test"), default="dev")
+    k.add_argument("--out", type=Path, default=None, help="default: <stage>/cutoffs_<split>.csv")
 
     args = ap.parse_args()
     model_path = getattr(args, "model", None) or args.data / "models" / f"{model.MODEL_NAME}.json"
@@ -80,9 +85,10 @@ def main() -> None:
             args.data, args.split, load_splits(args.splits)[args.split], args.input,
             args.out or args.data / "04_filter_v1", model_path, args.cv,
         )  # fmt: skip
-    elif args.cmd == "errors":
+    elif args.cmd in ("errors", "cutoffs"):
         stage = Path(args.stage) if Path(args.stage).is_absolute() else args.data / args.stage
-        apply.errors(args.data, stage, load_splits(args.splits)[args.split], args.out or stage / f"errors_{args.split}.csv")
+        run = apply.errors if args.cmd == "errors" else tuning.cutoffs
+        run(args.data, stage, load_splits(args.splits)[args.split], args.out or stage / f"{args.cmd}_{args.split}.csv")
     elif args.cmd == "tune":
         tuning.tune(args.data, load_splits(args.splits)[args.split], args.out or args.data / "features" / "tuning")
     elif args.cmd == "ablate":

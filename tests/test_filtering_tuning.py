@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from src.benchmark.figures import load_ground_truth, score_stage
 from src.filtering import apply, tuning
 from src.filtering.model import CATEGORIES, KEEP_BELOW, MARGIN, MIN_CONF, MODEL_FEATURES, decide
 from tests.test_filtering_model import doc_json
@@ -64,6 +65,28 @@ def test_sweep_rows_and_best_settings():
             assert mine[0][obj] == best
 
 
+def test_cutoff_rows_by_hand():
+    o = oof([
+        ("header_footer", [0.35, 0.0, 0.0, 0.0]),  # over v1's header_footer cutoff (0.3)
+        ("logo", [0.0, 0.85, 0.0, 0.0]),  # over v1's logo cutoff (0.8)
+        ("decorative", [0.0, 0.4, 0.0, 0.45]),  # misses the margin: removed only if the runner-up reaches the cutoff too
+        ("none", [0.0, 0.6, 0.0, 0.0]),  # under v1's logo cutoff (0.8)
+        ("none", [0.0, 0.0, 0.0, 0.0]),
+    ])  # fmt: skip
+    rows = {r["cutoff"]: r for r in tuning.cutoff_rows(o)}
+    assert list(rows) == ["v1", *tuning.CUTOFF_GRID]
+    assert (tuning.CUTOFF_GRID[0], tuning.CUTOFF_GRID[-1], len(tuning.CUTOFF_GRID)) == (0.05, 0.95, 19)
+    counts = {c: tuple(r[k] for k in ("tp", "fp", "fn", "tn")) for c, r in rows.items()}
+    assert counts["v1"] == (2, 0, 1, 2)
+    assert counts[0.05] == counts[0.35] == (3, 1, 0, 1)
+    assert counts[0.4] == (2, 1, 1, 1)
+    assert counts[0.45] == counts[0.6] == (1, 1, 2, 1)
+    assert counts[0.65] == counts[0.85] == (1, 0, 2, 2)
+    assert counts[0.95] == (0, 0, 3, 2)
+    assert (rows[0.05]["recall"], rows[0.05]["fpr"], rows[0.05]["precision"]) == (1.0, 0.5, 0.75)  # 1 of 2 real figures removed
+    assert (rows[0.95]["recall"], rows[0.95]["fpr"], rows[0.95]["precision"]) == (0.0, 0.0, None)  # nothing removed
+
+
 def test_ablation_runs_drop_one_thing_each():
     runs = dict(tuning.ablation_runs())
     assert runs["full"] == MODEL_FEATURES
@@ -117,6 +140,41 @@ def test_tune_and_ablate_write_outputs(dev):
         rows = list(csv.DictReader(f))
     assert rows[0]["run"] == "full" and float(rows[0]["dF1"]) == 0
     assert "| full |" in md.read_text()
+
+
+def test_cutoffs_v1_row_equals_the_benchmark(dev):
+    data, docs = dev
+    apply.figures(data, "dev", docs, "01_raw_docling", data / "cv", data / "none.json", cv="company", log=lambda *_: None)
+    v1 = tuning.cutoffs(data, data / "cv", docs, data / "cutoffs.csv", log=lambda *_: None)[0]
+    overall = score_stage("cv", data / "cv", load_ground_truth(data / "03_manual_refined" / "annotations", docs)).overall
+    assert (v1["tp"], v1["fp"], v1["fn"], v1["tn"]) == (overall.tp, overall.fp, overall.fn, overall.tn)
+    with (data / "cutoffs.csv").open() as f:
+        rows = list(csv.DictReader(f))
+    assert [r["cutoff"] for r in rows] == ["v1", *map(str, tuning.CUTOFF_GRID)]
+
+
+def test_cutoffs_cli_reads_saved_predictions_only(dev, monkeypatch):
+    from src.filtering.__main__ import main
+
+    data, docs = dev
+    (data / "splits.json").write_text(json.dumps({"dev": [], "test": docs[:1]}))
+    stage = data / "stage"
+    argv = ["x", "--data", str(data), "--splits", str(data / "splits.json"), "cutoffs", "--stage", "stage", "--split", "test"]
+    monkeypatch.setattr("sys.argv", argv)
+    with pytest.raises(SystemExit, match="missing predictions file"):
+        main()
+    stage.mkdir()
+    head = "doc,ref," + ",".join(f"p_{c}" for c in CATEGORIES)
+    first = [f"{docs[0]},#/pictures/0,0.9,0,0,0", f"{docs[0]},#/pictures/1,0,0,0,0"]
+    (stage / apply.PREDICTIONS_CSV).write_text("\n".join([head, *first]))
+    with pytest.raises(SystemExit, match="no prediction for 1 reviewed pictures"):
+        main()
+    (stage / apply.PREDICTIONS_CSV).write_text("\n".join([head, *first, f"{docs[0]},#/pictures/2,0,0.97,0,0"]))
+    main()
+    with (stage / "cutoffs_test.csv").open() as f:
+        v1 = next(csv.DictReader(f))
+    assert [v1[k] for k in ("cutoff", "tp", "fp", "fn", "tn")] == ["v1", "1", "1", "0", "1"]
+    assert [float(v1[k]) for k in ("recall", "fpr", "precision")] == [1.0, 0.5, 0.5]
 
 
 @pytest.mark.parametrize("cmd", ["tune", "ablate"])
