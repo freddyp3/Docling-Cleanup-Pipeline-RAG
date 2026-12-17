@@ -72,6 +72,8 @@ class CategoryCounts:
         return {
             "recall": self.removed / self.support if self.support else None,
             "precision": self.predicted_correct / self.predicted if self.predicted else None,
+            # right = removed as this very category, so this isn't computed from the recall above (removed as any category)
+            "f1": 2 * self.predicted_correct / (self.predicted + self.support) if self.predicted + self.support else None,
         }
 
 
@@ -175,15 +177,15 @@ def print_report(split: str, docs: list[str], gt: dict, results: list[StageResul
             f"{fmt(m['precision']):>6} {fmt(m['recall']):>6} {fmt(m['f1']):>6} {fmt(m['fpr']):>6} {fmt(m['accuracy']):>6}"
         )
     log("")
-    log("By category (recall = share of that category the stage removed; precision only if the stage predicts categories)")
-    header = f"{'stage':<22}{'category':<15}{'support':>8}  {'R':>6} {'P':>6}"
+    log("By category (recall = share of that category the stage removed; precision and F1 only if the stage predicts categories)")
+    header = f"{'stage':<22}{'category':<15}{'support':>8}  {'R':>6} {'P':>6} {'F1':>6}"
     log(header)
     log("-" * len(header))
     for r in results:
         for cat, cc in r.by_category.items():
             m = cc.metrics()
-            p = fmt(m["precision"]) if r.has_categories else "n/a"
-            log(f"{r.stage:<22}{cat:<15}{cc.support:>8}  {fmt(m['recall']):>6} {p:>6}")
+            p, f1 = (fmt(m["precision"]), fmt(m["f1"])) if r.has_categories else ("n/a", "n/a")
+            log(f"{r.stage:<22}{cat:<15}{cc.support:>8}  {fmt(m['recall']):>6} {p:>6} {f1:>6}")
 
 
 def write_csvs(out_dir: Path, split: str, results: list[StageResult]) -> list[Path]:
@@ -202,12 +204,12 @@ def write_csvs(out_dir: Path, split: str, results: list[StageResult]) -> list[Pa
     by_cat = out_dir / f"figures_{split}_by_category.csv"
     with by_cat.open("w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["stage", "category", "support", "removed", "recall", "predicted", "predicted_correct", "precision"])
+        w.writerow(["stage", "category", "support", "removed", "recall", "predicted", "predicted_correct", "precision", "f1"])
         for r in results:
             for cat, cc in r.by_category.items():
                 m = cc.metrics()
-                prec = m["precision"] if r.has_categories else None
-                w.writerow([r.stage, cat, cc.support, cc.removed, m["recall"], cc.predicted, cc.predicted_correct, prec])
+                prec, f1 = (m["precision"], m["f1"]) if r.has_categories else (None, None)
+                w.writerow([r.stage, cat, cc.support, cc.removed, m["recall"], cc.predicted, cc.predicted_correct, prec, f1])
 
     by_doc = out_dir / f"figures_{split}_by_doc.csv"
     with by_doc.open("w", newline="") as f:

@@ -86,10 +86,10 @@ def test_by_category(data):
     assert not base.has_categories
     assert method.has_categories
     cat = {k: v.metrics() for k, v in method.by_category.items()}
-    assert cat["logo"] == {"recall": 1.0, "precision": 0.5}
-    assert cat["header_footer"] == {"recall": 0.0, "precision": None}
-    assert cat["decorative"] == {"recall": 1.0, "precision": 1.0}
-    assert cat["other"] == {"recall": None, "precision": None}
+    assert cat["logo"] == {"recall": 1.0, "precision": 0.5, "f1": pytest.approx(2 / 3)}  # 2 labelled logo, 1 of them is, 1 logo in all
+    assert cat["header_footer"] == {"recall": 0.0, "precision": None, "f1": 0.0}
+    assert cat["decorative"] == {"recall": 1.0, "precision": 1.0, "f1": 1.0}
+    assert cat["other"] == {"recall": None, "precision": None, "f1": None}
 
 
 def test_split_selects_docs(data):
