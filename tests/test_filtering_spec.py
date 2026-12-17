@@ -1,8 +1,8 @@
 """Spec tests for figure filtering v1, written from the spec only (black box).
 
-Spec: the specification, pair rules in
-the feature analysis, and src/filtering/README.md. Everything runs on a few small *dev*
-docs copied into a tmp dir, with a made-up splits file; nothing touches the real test split.
+The spec is summarized in src/filtering/README.md. Everything runs on a few small *dev* docs copied
+into a tmp dir, with a made-up splits file; nothing touches the real test split. The tests that need
+those docs are skipped without the local data folder 01_raw_docling.
 """
 
 from __future__ import annotations
@@ -56,6 +56,8 @@ def read_csv(path: Path) -> list[dict]:
 
 @pytest.fixture(scope="module")
 def env(tmp_path_factory):
+    if not (BENCH / "01_raw_docling").is_dir():
+        pytest.skip("no benchmark data (01_raw_docling is not in git)")
     root = tmp_path_factory.mktemp("filter_spec")
     data = root / "data"
     (data / "01_raw_docling").mkdir(parents=True)

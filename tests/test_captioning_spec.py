@@ -1,6 +1,6 @@
 """Black-box spec tests for caption correction v1 (python -m src.captioning rules).
 
-Written from the specification only.
+Written from the method's spec and src/captioning/README.md only, not from the code.
 Each test builds small hand-made DoclingDocument JSON files in a tmp dir and runs the CLI on them.
 """
 

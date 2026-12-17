@@ -1,4 +1,4 @@
-# example yml for conda environment setup
+# conda env create -f environment.yml
 name: docling-cleanup
 channels:
   - conda-forge
@@ -12,6 +12,4 @@ dependencies:
   - scikit-learn>=1.5
   - scipy
   - pip=26
-  - pip:
-    #- packages only available through pip here
-  
+

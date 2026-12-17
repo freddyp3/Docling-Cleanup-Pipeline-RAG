@@ -21,7 +21,7 @@ from .model import CUTOFF, best_blocks, fit, folds, load_rows, matrix
 from .pairs import FEATURES, TESTED
 
 CUTOFFS = (0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.6, 0.7)
-MAX_GAPS = (12, 18, 24, 30, 36, 42, 48, 60, 72, 100)  # v1's distance limit in points (Luca's 36 pt question)
+MAX_GAPS = (12, 18, 24, 30, 36, 42, 48, 60, 72, 100)  # v1's distance limit in points
 Captions = dict[tuple[str, str], list[str]]  # (doc, picture) -> caption refs
 
 

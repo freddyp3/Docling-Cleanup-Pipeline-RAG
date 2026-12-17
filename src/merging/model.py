@@ -17,7 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
-from src.benchmark.tables import BASE_STAGE, GT_FOLDER, NOT_DATA_FILE, json_files, load_not_data, nfc
+from src.benchmark.tables import BASE_STAGE, GT_FOLDER, NOT_DATA_FILE, json_files, load_not_data
 from src.filtering.model import content_hash, cv_folds
 
 from .features import FEATURES, doc_rows
@@ -198,7 +198,3 @@ def pair_scores(preds: list[dict]) -> dict:
     f1 = 2 * tp / (2 * tp + fp + fn) if 2 * tp + fp + fn else None
     return {"n": len(lab), "tp": tp, "fp": fp, "fn": fn, "precision": pr, "recall": rc, "f1": f1,
             "pass_on": sum(p["decision"] == "pass_on" for p in preds)}
-
-
-def nfc_docs(docs: list[str]) -> list[str]:
-    return [nfc(d) for d in docs]
