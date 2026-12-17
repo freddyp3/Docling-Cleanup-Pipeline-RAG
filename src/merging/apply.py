@@ -19,7 +19,8 @@ import copy
 import json
 import re
 
-from .features import header_words
+from .features import doc_rows, header_words
+from .model import Model, chains_from, predict
 
 REF = re.compile(r"^#/tables/(\d+)$")
 NOTE = "merge_v1"  # name of the merge note in a table's annotations
@@ -100,8 +101,9 @@ def _walk(x, fn):
             _walk(v, fn)
 
 
-def merge_chains(doc: dict, chains: list[list[str]]) -> dict:
-    """A merged copy of doc. chains: lists of table refs, each in reading order (2 or more pieces)."""
+def merge_chains(doc: dict, chains: list[list[str]], note: bool = True) -> dict:
+    """A merged copy of doc. chains: lists of table refs, each in reading order (2 or more pieces).
+    note=False leaves the merge note out (docling-core prints it as text when it exports to Markdown)."""
     out = json.loads(json.dumps(doc))
     if not chains:
         return out
@@ -130,11 +132,20 @@ def merge_chains(doc: dict, chains: list[list[str]]) -> dict:
             if parent is not None:
                 parent["children"] = [c for c in parent.get("children", []) if c["$ref"] != ref]
             removed[ref] = chain[0]
-        note = {"pages": pages, "rows": rows, "cols": cols, "columns_differ": len(set(cols)) > 1}
-        head.setdefault("annotations", []).append({"kind": "misc", "content": {NOTE: note}})
+        if note:
+            content = {"pages": pages, "rows": rows, "cols": cols, "columns_differ": len(set(cols)) > 1}
+            head.setdefault("annotations", []).append({"kind": "misc", "content": {NOTE: content}})
     kept = [t for t in out["tables"] if t["self_ref"] not in removed]
     renumber = {t["self_ref"]: f"#/tables/{i}" for i, t in enumerate(kept)}
     renumber.update({ref: renumber[head] for ref, head in removed.items()})  # any stray reference -> merged table
     out["tables"] = kept
     _walk(out, lambda r: renumber.get(r, r) if REF.match(r) else r)
     return out
+
+
+def merge_doc(doc: dict, model: Model, skip: set[str] = frozenset(), note: bool = True) -> tuple[dict, list, list[dict]]:
+    """One document from start to end: its merged copy, the chains of tables that were joined (merge_chains), and one
+    prediction per candidate pair (model.predict). skip: refs of its tables that are not data tables."""
+    preds = predict(model, doc_rows("", doc, skip))
+    chains = chains_from(preds).get("", [])
+    return merge_chains(doc, chains, note), chains, preds

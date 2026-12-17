@@ -2,12 +2,14 @@
 
 python -m src.merging features --split dev [--out CSV]
 python -m src.merging tune --split dev [--out DIR]
+python -m src.merging train --split dev
 python -m src.merging run --split dev|test [--out DIR]
 python -m src.merging view --split dev --out FILE.html [--stage DIR] [--doc TEXT] [--pages A-B]
                            [--only-different-columns] [--limit N]
 
 `run --split dev` writes leave-one-company-out predictions; `run --split test` fits the final model on all
-of dev, saves it to <data>/models/merge_v1.json and applies it to test.
+of dev, saves it and applies it to test; `train` only fits and saves it. It's saved to models/merge_v1.json in the
+repo (with another --data folder to <data>/models/, so a trial run can't overwrite the real model).
 Common options: --data DIR (default benchmark_data), --splits FILE (default splits.json).
 """
 
@@ -26,6 +28,7 @@ from . import view
 from .apply import merge_chains, merge_note
 from .features import FEATURES
 
+REPO = Path(__file__).resolve().parents[2]
 STAGE = f"06_{M.MODEL_NAME}"  # output folder under <data>
 ID_COLS = ["doc", "a", "b", "page_a", "page_b", "label"]
 OUT_COLS = ID_COLS + ["p_merge", "decision", "evidence_same", "evidence_diff", "top_same", "top_diff"] + FEATURES
@@ -55,6 +58,14 @@ def summary(preds: list[dict], log=print) -> None:
         f"P {fmt(s['precision'])} R {fmt(s['recall'])} F1 {fmt(s['f1'])} · pass_on {s['pass_on']}")
 
 
+def train(data: Path, dev: list[str], path: Path) -> M.Model:
+    """The final model: fitted on all of dev, and saved."""
+    rows, _ = M.load_rows(data, dev)
+    m = M.fit([r for d in dev for r in rows[d]], dev)
+    print(f"[model] {m.save(path)}")
+    return m
+
+
 def page_range(s: str) -> range:
     """'131-132' -> range(131, 133); '131' -> range(131, 132)"""
     first, _, last = s.partition("-")
@@ -72,6 +83,8 @@ def main() -> None:
     t = sub.add_parser("tune", help="sweep merge_min / keep_below on the dev out-of-fold probabilities")
     t.add_argument("--split", choices=("dev",), default="dev", help="dev only: never run on test")
     t.add_argument("--out", type=Path, default=None, help="default: <data>/features/merge_tuning/")
+    n = sub.add_parser("train", help="fit the final model on all of dev and save it")
+    n.add_argument("--split", choices=("dev",), default="dev", help="dev only: never trained on test")
     r = sub.add_parser("run", help="predict and write one merged DoclingDocument JSON per doc")
     r.add_argument("--split", choices=("dev", "test"), required=True)
     r.add_argument("--out", type=Path, default=None, help=f"default: <data>/{STAGE}")
@@ -87,6 +100,12 @@ def main() -> None:
     a = ap.parse_args()
 
     splits = load_splits(a.splits)
+    home = REPO if a.data.resolve() == REPO / "benchmark_data" else a.data
+    model_path = home / "models" / f"{M.MODEL_NAME}.json"
+    if a.cmd == "train":
+        train(a.data, splits["dev"], model_path)
+        return
+
     if a.cmd == "view":
         n = view.build(a.data, a.stage, splits[a.split], a.out, a.doc, a.pages, a.only_different_columns, a.limit)
         print(f"[html] {n} merged tables -> {a.out}")
@@ -129,10 +148,7 @@ def main() -> None:
         preds = M.cross_validate(rows, hashes)
         print("[cv] leave-one-company-out")
     else:
-        dev_rows, _ = M.load_rows(a.data, splits["dev"])
-        m = M.fit([r for d in dev_rows for r in dev_rows[d]], splits["dev"])
-        path = m.save(a.data / "models" / f"{M.MODEL_NAME}.json")
-        print(f"[model] {path}")
+        m = train(a.data, splits["dev"], model_path)
         rows, _ = M.load_rows(a.data, docs)
         preds = [p for d in docs for p in M.predict(m, rows[d])]
     summary(preds)

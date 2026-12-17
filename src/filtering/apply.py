@@ -21,11 +21,26 @@ from .features import load_keywords
 from .model import CATEGORIES, MODEL_NAME, Model, content_hashes, cv_folds, decide, fit, load_features
 
 PREDICTIONS_CSV = f"{MODEL_NAME}_predictions.csv"
+PROBABILITIES = ["p_top", *[f"p_{c}" for c in CATEGORIES]]
 
 
-def annotate(doc: dict, decisions: dict[str, tuple[str, str, float]]) -> dict:
-    """Copy of doc with the decisions applied. decisions: {picture ref: (rule, top category, top probability)}."""
+def predict(model: Model, rows: list[dict]) -> list[dict]:
+    """One decision per picture of a document (rows: its features): ref, page, rule (remove, keep or pass_on), the top
+    category, its probability p_top and every category's (p_<category>)."""
+    probs = model.proba(rows)
+    out = []
+    for i, r in enumerate(rows):
+        p = {c: float(probs[c][i]) for c in CATEGORIES}
+        rule, top, p_top = decide(p, model.min_conf, model.margin, model.keep_below)
+        pred = {"ref": r["ref"], "page": r["page"], "rule": rule, "top": top, "p_top": p_top}
+        out.append({**pred, **{f"p_{c}": p[c] for c in CATEGORIES}})
+    return out
+
+
+def annotate(doc: dict, preds: list[dict]) -> dict:
+    """Copy of doc with the decisions from predict() applied."""
     out = json.loads(json.dumps(doc))
+    decisions = {p["ref"]: (p["rule"], p["top"], p["p_top"]) for p in preds}
     for pic in out["pictures"]:
         rule, top, p = decisions.get(pic["self_ref"], ("keep", "", 0.0))
         if rule == "remove":
@@ -62,20 +77,15 @@ def apply_docs(
         kept = [r for r in kept if r and r[0] not in rows_by_doc]
     with pred_csv.open("w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["doc", "ref", "page", "rule", "top", "p_top", *[f"p_{c}" for c in CATEGORIES]])
+        w.writerow(["doc", "ref", "page", "rule", "top", *PROBABILITIES])
         w.writerows(kept)
         for stem, rows in rows_by_doc.items():
-            m = model_for[stem]
-            probs = m.proba(rows)
-            decisions = {}
-            for i, r in enumerate(rows):
-                p = {c: float(probs[c][i]) for c in CATEGORIES}
-                rule, top, p_top = decide(p, m.min_conf, m.margin, m.keep_below)
-                decisions[r["ref"]] = (rule, top, p_top)
-                counts[top if rule == "remove" else rule] += 1
-                w.writerow([stem, r["ref"], r["page"], rule, top, round(p_top, 4), *[round(p[c], 4) for c in CATEGORIES]])
+            preds = predict(model_for[stem], rows)
+            for p in preds:
+                counts[p["top"] if p["rule"] == "remove" else p["rule"]] += 1
+                w.writerow([stem, p["ref"], p["page"], p["rule"], p["top"], *[round(p[k], 4) for k in PROBABILITIES]])
             doc = json.loads((data_dir / input_dir / f"{stem}.json").read_text())
-            (out_dir / f"{stem}.json").write_text(json.dumps(annotate(doc, decisions), indent=2))
+            (out_dir / f"{stem}.json").write_text(json.dumps(annotate(doc, preds), indent=2))
             log(f"[figures] {stem}")
     return counts
 

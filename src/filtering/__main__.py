@@ -9,6 +9,8 @@ python -m src.filtering tune --split dev [--out DIR]
 python -m src.filtering ablate --split dev [--out DIR]
 python -m src.filtering cutoffs --stage DIR --split dev|test [--out CSV]
 
+The model is saved to and read from models/filter_v1.json in the repo (--model FILE to change it; with another --data
+folder it's <data>/models/ instead, so a trial run can't overwrite the real model).
 Common options: --data DIR (default benchmark_data), --splits FILE (default splits.json).
 """
 
@@ -22,6 +24,8 @@ from src.benchmark.figures import load_splits
 from . import apply, model, tuning
 from .analysis import run as run_analysis
 from .features import CATEGORY_FEATURES, dump
+
+REPO = Path(__file__).resolve().parents[2]
 
 
 def main() -> None:
@@ -38,13 +42,13 @@ def main() -> None:
     a.add_argument("--out", type=Path, default=None, help="default: <data>/features/analysis/")
     t = sub.add_parser("train", help="fit the per-category models on a split, write the model JSON")
     t.add_argument("--split", choices=("dev",), default="dev", help="models are trained on dev only")
-    t.add_argument("--model", type=Path, default=None, help="default: <data>/models/filter_v1.json")
+    t.add_argument("--model", type=Path, default=None, help="default: models/filter_v1.json")
     g = sub.add_parser("figures", help="apply the models: one DoclingDocument JSON per doc")
     g.add_argument("--split", choices=("dev", "test", "all"), default="dev")
     g.add_argument("--input", default="01_raw_docling", help="stage folder under --data to read and copy")
     g.add_argument("--out", type=Path, default=None, help="default: <data>/04_filter_v1")
     g.add_argument("--cv", choices=("company",), default=None, help="dev only: leave-one-company-out predictions")
-    g.add_argument("--model", type=Path, default=None, help="default: <data>/models/filter_v1.json")
+    g.add_argument("--model", type=Path, default=None, help="default: models/filter_v1.json")
     e = sub.add_parser("errors", help="every FP, FN and wrong category of a stage, as a CSV")
     e.add_argument("--stage", required=True, help="stage folder, relative to --data or absolute")
     e.add_argument("--split", choices=("dev", "test", "all"), default="dev")
@@ -62,7 +66,8 @@ def main() -> None:
     k.add_argument("--out", type=Path, default=None, help="default: <stage>/cutoffs_<split>.csv")
 
     args = ap.parse_args()
-    model_path = getattr(args, "model", None) or args.data / "models" / f"{model.MODEL_NAME}.json"
+    home = REPO if args.data.resolve() == REPO / "benchmark_data" else args.data
+    model_path = getattr(args, "model", None) or home / "models" / f"{model.MODEL_NAME}.json"
     if args.cmd == "features":
         docs = load_splits(args.splits)[args.split]
         dump(args.data, docs, args.out or args.data / "features" / f"{args.split}_features.csv")
