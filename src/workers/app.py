@@ -21,6 +21,8 @@ from celery import Celery, current_app, signals
 
 from src.config import Settings
 
+from . import transport
+
 QUEUE = "documents"
 MIN_VISIBILITY_S = 3600
 RECOVER_EVERY_S = 60.0
@@ -50,6 +52,7 @@ CONFIG = {
     },
 }
 
+transport.install()
 app = Celery("src.workers")
 app.conf.update(CONFIG)
 _settings: Settings | None = None

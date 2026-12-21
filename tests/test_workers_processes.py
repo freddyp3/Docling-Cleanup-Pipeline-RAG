@@ -153,15 +153,17 @@ class Crew:
             folder.mkdir()
         self.docs: dict[int, dict] = {}
 
-    def enqueue(self, n: int = 1) -> list[int]:
-        """n documents, with ids from 1. Each has images of its own size, so no two documents have a question in common."""
-        for i in range(1, n + 1):
+    def enqueue(self, n: int = 1, first: int = 1) -> list[int]:
+        """n documents, with ids from first, which is the next free one. Each has images of its own size, so no two documents have a question in common."""
+        for i in range(first, first + n):
             doc = {**report(), "name": f"{FOLDER} {i}"}
             for p in doc["pictures"]:
                 p["image"]["uri"] = png_uri(0.8 if p["self_ref"] == "#/pictures/6" else 0.3, (60 + i, 40))
             (self.folder / f"{i}.json").write_text(json.dumps(doc))
             self.docs[i] = doc
-        assert tasks.enqueue(self.folder, self.settings) == (n, 0)
+        # A folder again would skip an id for every document that is already known.
+        targets = [self.folder] if first == 1 else [self.folder / f"{i}.json" for i in range(first, first + n)]
+        assert sum(tasks.enqueue(t, self.settings)[0] for t in targets) == n
         assert [i for (i,) in sql(self.url, "SELECT id FROM documents ORDER BY id")] == list(self.docs)
         return list(self.docs)
 
@@ -431,6 +433,28 @@ def test_worker_starts_before_redis(crew, vlm, redis_server):
     crew.wait_done(1)
     crew.check(1, attempts=1)
     assert vlm.asked() == [1] * PICTURES
+
+
+def test_redis_restarts_during_a_document(crew, vlm, redis_server):
+    """Twice, and each time one of the two processes is free: that is when a worker without src/workers/transport.py stops. The
+    restarted Redis is empty, so the acknowledgement of the running document goes nowhere."""
+    worker = crew.launch(2, hold={"clean": [1], "after_checkpoint": [2]})
+    crew.wait_ready(worker)
+    for document_id, step in ((1, "clean"), (2, "after_checkpoint")):
+        crew.enqueue(first=document_id)
+        crew.wait(lambda step=step, i=document_id: i in [d for _, d in crew.marks(step)], f"document {document_id} to be held")
+        redis_server.stop()
+        crew.wait(lambda n=document_id: worker.output.count("Connection to broker lost") >= n, "the worker to notice")
+        redis_server.start()
+        crew.wait(lambda n=document_id: worker.output.count("Connected to redis://") > n, "a new connection")
+        crew.release(step)
+        crew.wait_done(document_id)
+        crew.check(document_id, attempts=1)
+    crew.enqueue(first=3)  # it still takes documents
+    crew.wait_done(3)
+    crew.check(3, attempts=1)
+    assert worker.process.poll() is None and "Unrecoverable" not in worker.output
+    assert vlm.asked() == [1] * 3 * PICTURES
 
 
 # ---------- a normal stop ----------

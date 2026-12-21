@@ -122,9 +122,10 @@ class Steps:
         self._settings, self._claim, self._heartbeat = settings, claim, heartbeat
 
     def run(self, step: Callable[[Store], T]) -> T:
-        """After a lost connection the step runs again on a new one, until the lease is lost. At most for the length of a lease:
-        the database can also refuse the same step again and again while the heartbeat gets through."""
-        end = time.monotonic() + self._settings.lease_s
+        """After a lost connection the step runs again on a new one, until the lease is lost. At most for the length of a lease
+        after the first failure (the step itself may take longer than that): the database can also refuse the same step again
+        and again while the heartbeat gets through."""
+        end = None
         failures = 0
         while True:
             if self._heartbeat.lost.is_set():
@@ -135,6 +136,7 @@ class Steps:
                 return step(self._store)
             except psycopg.OperationalError:
                 self.close()
+                end = end or time.monotonic() + self._settings.lease_s
                 if time.monotonic() >= end:
                     raise
             log.warning("document %s: no database connection, trying the same step again", self._claim.document_id)

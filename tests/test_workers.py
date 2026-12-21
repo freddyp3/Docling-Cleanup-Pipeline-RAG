@@ -478,6 +478,23 @@ def test_connection_that_breaks_right_after_the_commit_is_done_not_lost(ready, f
     assert len(tries) == 2 and row(ready.database_url, document_id) == ("done", 1, 1, None)
 
 
+def test_lease_kept_when_the_connection_breaks_after_a_clean_longer_than_the_lease(ready, folder, fast, monkeypatch):
+    """The time to try again counts from the failure, not from the start of the step."""
+    document_id = add(ready, folder)
+    calls = []
+
+    def slow(*args):
+        calls.append(1)
+        if len(calls) == 1:
+            time.sleep(1.2)
+            raise psycopg.OperationalError("gone")
+        return clean(*args)
+
+    monkeypatch.setattr(tasks, "clean", slow)
+    assert tasks.ingest(document_id, replace(ready, lease_s=0.9), "w") == "done"
+    assert len(calls) == 2 and row(ready.database_url, document_id) == ("done", 1, 1, None)
+
+
 def test_step_that_the_database_always_refuses_ends_as_a_failure(ready, folder, fast, monkeypatch):
     """The heartbeat gets through, so the lease alone would never end this."""
 
