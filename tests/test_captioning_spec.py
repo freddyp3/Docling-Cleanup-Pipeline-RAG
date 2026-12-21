@@ -322,7 +322,7 @@ def test_refs_exist_and_parents_consistent(tmp_path):
     b_box = (100.0, 520.0, 500.0, 340.0)
     pa = d2.picture(a_box)
     d2.text("Figure 5: Plan view", below(8, box=a_box), label="caption")
-    pb = d2.picture(b_box)
+    d2.picture(b_box)
     cb = d2.text("Figure 6: Section", below(8, box=b_box), label="caption")
     d2.link(pa, cb)
     out = run_cli(tmp_path, [d, d2])

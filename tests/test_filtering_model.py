@@ -20,7 +20,7 @@ from src.filtering.model import (
     decide,
     fit,
 )
-from tests.test_filtering_features import H, W, png_uri, picture, text
+from tests.test_filtering_features import H, W, picture, png_uri, text
 
 MIN = {c: 0.5 for c in CATEGORIES}
 MARGIN = {c: 0.2 for c in CATEGORIES}

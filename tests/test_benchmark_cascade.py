@@ -1,7 +1,7 @@
 """Cascade benchmark: the answer store, the scoring and the report, on hand-made pictures with numbers worked out by hand,
 then whole runs on synthetic documents with fake tiers.
 
-The worked example of docs/plan/03_benchmark.md: 13 reviewed pictures, tier vlm (min_conf 0.8) then frontier (min_conf 0.5).
+A worked example: 13 reviewed pictures, tier vlm (min_conf 0.8) then frontier (min_conf 0.5).
 """
 
 from __future__ import annotations

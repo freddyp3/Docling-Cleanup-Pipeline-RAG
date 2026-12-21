@@ -14,10 +14,10 @@ from src.captioning.assign import (
     assign,
     correct,
     fits,
-    tree_problems,
     is_body_mention,
     is_figure_pattern,
     is_table_caption,
+    tree_problems,
 )
 
 W, H = 612.0, 792.0

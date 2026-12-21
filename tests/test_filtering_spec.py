@@ -1,13 +1,11 @@
 """Spec tests for figure filtering v1, written from the spec only (black box).
 
-The spec is summarized in src/filtering/README.md. Everything runs on a few small *dev* docs copied
-into a tmp dir, with a made-up splits file; nothing touches the real test split. The tests that need
-those docs are skipped without the local data folder 01_raw_docling.
+The spec is summarized in src/filtering/README.md. The tests run the real commands (train, figures, errors) on a few made-up
+reports (tests/synthetic.py) in a tmp dir.
 """
 
 from __future__ import annotations
 
-import copy
 import csv
 import json
 import shutil
@@ -19,14 +17,13 @@ import pytest
 
 from src.benchmark.figures import load_ground_truth, load_predictions
 from src.filtering.features import pair_features
+from tests.synthetic import write_data
 
 REPO = Path(__file__).resolve().parents[1]
-BENCH = REPO / "benchmark_data"
 CATS = ["header_footer", "logo", "other", "decorative"]
 
-# Small real dev docs with a mix of labels (logo, decorative, other, header_footer, none).
-DEV_PREFIXES = ["000000001_", "000000002_", "000000003_", "000000004_", "000000005_"]
-FAKE_TEST_PREFIX = "000000006_"  # a dev doc, used as the fake test split of the tmp fixture
+DEV_DOCS = [f"00000000{i}_Example_{i}_Corp._(00000000{i})_0{i}012025_120000" for i in range(1, 6)]
+TEST_DOC = "000000006_Example_6_Corp._(000000006)_06012025_120000"
 
 
 # ---------------------------------------------------------------- helpers
@@ -40,11 +37,6 @@ def run_cli(data: Path, splits: Path, *args: str, check: bool = True) -> subproc
     return res
 
 
-def find_doc(prefix: str) -> str:
-    [f] = [p for p in (BENCH / "01_raw_docling").iterdir() if p.name.startswith(prefix)]
-    return f.stem
-
-
 def filter_annotations(pic: dict) -> list[dict]:
     return [a for a in pic.get("annotations", []) if str(a.get("provenance", "")).startswith("filter_v1:")]
 
@@ -56,18 +48,10 @@ def read_csv(path: Path) -> list[dict]:
 
 @pytest.fixture(scope="module")
 def env(tmp_path_factory):
-    if not (BENCH / "01_raw_docling").is_dir():
-        pytest.skip("no benchmark data (01_raw_docling is not in git)")
     root = tmp_path_factory.mktemp("filter_spec")
     data = root / "data"
-    (data / "01_raw_docling").mkdir(parents=True)
-    (data / "03_manual_refined" / "annotations").mkdir(parents=True)
-    shutil.copy(BENCH / "03_manual_refined" / "logo_keywords.json", data / "03_manual_refined")
-    dev = [find_doc(p) for p in DEV_PREFIXES]
-    test = [find_doc(FAKE_TEST_PREFIX)]
-    for doc in dev + test:
-        shutil.copy(BENCH / "01_raw_docling" / f"{doc}.json", data / "01_raw_docling")
-        shutil.copy(BENCH / "03_manual_refined" / "annotations" / f"{doc}.json", data / "03_manual_refined" / "annotations")
+    dev, test = DEV_DOCS, [TEST_DOC]
+    write_data(data, dev + test)
     splits = root / "splits.json"
     splits.write_text(json.dumps({"dev": sorted(dev), "test": test}))
 
@@ -147,7 +131,6 @@ def test_removed_and_kept_pictures_shape(env):
 
 
 def test_removed_picture_caption_texts_stay_in_body(env):
-    checked = 0
     for doc in env["dev"]:
         src = json.loads((env["data"] / "01_raw_docling" / f"{doc}.json").read_text())
         out = json.loads((env["cv_out"] / f"{doc}.json").read_text())
@@ -161,8 +144,6 @@ def test_removed_picture_caption_texts_stay_in_body(env):
                         assert ref in texts
                         assert texts[ref] == src_texts[ref]
                         assert texts[ref].get("content_layer", "body") == src_texts[ref].get("content_layer", "body")
-                        checked += 1
-    # Not every fixture removal has a caption; the unchanged-text check above still holds for all docs.
 
 
 def test_pass_on_pictures_stay_in_body_with_annotation(env):
@@ -194,7 +175,7 @@ def test_pass_on_present_in_cv_output_stays_body(env):
                     found += 1
                     assert p.get("content_layer", "body") == "body"
                     assert a["predicted_classes"][0]["class_name"] == "pass_on"
-    assert found >= 0
+    assert found > 0, "the reports should have at least one picture the models aren't sure about"
 
 
 def test_all_kept_output_is_byte_identical(env):
@@ -601,9 +582,6 @@ def test_pair_or_conditions(prefix):
 # ---------------------------------------------------------------- CV groups: identical text
 
 
-TWIN_PREFIX = "000000001_"  # logo, decorative and other labels, so its absence from training matters
-
-
 def test_identical_docs_share_a_cv_fold(env):
     """A copy of a doc under another company prefix must be held out together with it (amended spec:
     docs with identical text are one CV group). Then the original's out-of-fold predictions come from the
@@ -612,7 +590,7 @@ def test_identical_docs_share_a_cv_fold(env):
     data = root / "data"
     shutil.copytree(env["data"] / "01_raw_docling", data / "01_raw_docling")
     shutil.copytree(env["data"] / "03_manual_refined", data / "03_manual_refined")
-    orig = find_doc(TWIN_PREFIX)
+    orig = DEV_DOCS[0]
     twin = "000999999_Twin_Copy_Resources_Inc._(000999999)" + orig[orig.index(")") + 1:]
     shutil.copy(data / "01_raw_docling" / f"{orig}.json", data / "01_raw_docling" / f"{twin}.json")
     shutil.copy(data / "03_manual_refined" / "annotations" / f"{orig}.json",

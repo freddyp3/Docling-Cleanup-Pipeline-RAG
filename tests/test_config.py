@@ -1,4 +1,4 @@
-"""Settings: placeholders, wrong values, and nothing secret in messages. No test reads the real .env."""
+"""Settings: empty and wrong values, and nothing secret in messages. No test reads the real .env."""
 
 import subprocess
 from pathlib import Path

@@ -1,7 +1,7 @@
 """The frontier tier through the real Anthropic SDK, against a fake API on 127.0.0.1 (ANTHROPIC_BASE_URL).
 
 Every test runs without any ANTHROPIC_* variable of this machine and with HOME and ANTHROPIC_CONFIG_DIR in tmp_path, so no
-real credential is found and nothing leaves this machine. The key below is a placeholder.
+real credential is found and nothing leaves this machine. The key below is made up.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from src.pipeline.steps import Models, clean
 from tests.test_cascade import PICTURES, Request, all_unsure, fake_server, prediction
 from tests.test_pipeline import report
 
-KEY = "sk-ant-EXAMPLE-placeholder-key"
+KEY = "made-up-key-for-the-tests"
 SERVER_SECRET = "server-said-something-private"
 CAPTION = "Figure 1: Confidential drill hole map"
 FORBIDDEN = ("temperature", "top_p", "top_k", "thinking", "tool_choice", "stop_sequences", "tools")

@@ -46,5 +46,5 @@ def test_run_writes_the_report(tmp_path):
     frame().to_csv(src, index=False)
     md, cuts = run(src, "logo", tmp_path / "analysis", log=lambda *_: None)
     text = md.read_text()
-    assert text.startswith("# T1.2 feature analysis: logo") and "`on_page1` | >= 1 | 100.0%" in text
+    assert text.startswith("# Feature analysis: logo") and "`on_page1` | >= 1 | 100.0%" in text
     assert cuts.read_text().splitlines()[0].startswith("feature,side,cutoff,balanced_acc")

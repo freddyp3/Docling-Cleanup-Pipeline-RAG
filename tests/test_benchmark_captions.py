@@ -1,6 +1,5 @@
 import csv
 import json
-import shutil
 import unicodedata
 from collections import Counter
 from pathlib import Path
@@ -8,7 +7,6 @@ from pathlib import Path
 import pytest
 
 from src.benchmark.captions import OUTCOMES, run
-from src.review_tool.export import export_docling
 
 # ---------- helpers ----------
 
