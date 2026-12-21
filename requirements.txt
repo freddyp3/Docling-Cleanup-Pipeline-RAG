@@ -4,3 +4,10 @@ scikit-learn
 pillow>=11
 pytest
 scipy
+# cascade and workers
+celery>=5.4
+redis>=5
+psycopg[binary]>=3.2
+python-dotenv
+anthropic
+httpx

@@ -12,4 +12,11 @@ dependencies:
   - scikit-learn>=1.5
   - scipy
   - pip=26
-
+  # cascade and workers (the plain pipeline doesn't need these)
+  - pip:
+      - celery>=5.4
+      - redis>=5
+      - psycopg[binary]>=3.2
+      - python-dotenv
+      - anthropic
+      - httpx
