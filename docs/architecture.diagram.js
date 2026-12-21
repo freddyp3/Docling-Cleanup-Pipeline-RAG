@@ -1,0 +1,35 @@
+/* The architecture diagram in the README. Built with https://github.com/freddyp3/architecture-diagram-kit */
+const DIAGRAM={
+ title:'Docling cleanup pipeline',
+ canvas:[1220,610], card:{w:230,h:74},
+ nodes:{
+  reports:{label:'Docling JSON',  icon:'file',      x:175,  y:167},
+  queue:  {label:'Redis',         icon:'redis',     x:465,  y:167},
+  worker: {label:'Celery',        icon:'celery',    x:755,  y:167},
+  db:     {label:'PostgreSQL',    icon:'postgresql', x:1045, y:167},
+  figures:{label:'Filter figures',icon:'image',x:485,  y:337},
+  caption:{label:'Link captions', icon:'comment',   x:755,  y:337},
+  tables: {label:'Merge tables',  icon:'merge',     x:1025, y:337},
+  vlm:    {label:'Ollama',        icon:'ollama',    x:485,  y:503},
+  claude: {label:'Claude',        icon:'claude',    x:755,  y:503},
+ },
+ groups:{ clean:{x:350, y:280, w:810, h:114} },
+ edges:{
+  send:   'M290 167H350',
+  work:   'M580 167H640',
+  save:   'M870 167H930',
+  clean:  'M755 204V280',
+  next1:  'M600 337H640',
+  next2:  'M870 337H910',
+  unsure: {d:'M485 374V466', label:'if unsure', at:.6},
+  harder: 'M600 503H640',
+  recover:{d:'M1045 130V70H465V130', label:'after a crash', kind:'failure'},
+ },
+ steps:[
+  {at:['reports']}, {along:['send'],dur:.6}, {at:['queue']}, {along:['work'],dur:.6}, {at:['worker']},
+  {along:['clean'],dur:.6}, {at:['clean','figures']}, {along:['unsure'],dur:.6}, {at:['vlm']}, {along:['harder'],dur:.5}, {at:['claude']},
+  {along:['next1'],dur:.4}, {at:['caption']}, {along:['next2'],dur:.4}, {at:['tables']},
+  {along:['save'],dur:.6}, {at:['db']}, {along:['recover'],dur:1.2}, {at:['queue']},
+ ],
+ details:{},
+};
