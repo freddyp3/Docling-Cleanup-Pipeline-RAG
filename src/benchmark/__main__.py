@@ -32,7 +32,18 @@ def main() -> None:
     add_common_args(tp)
     tp.add_argument("--decided-only", action="store_true", help="score only pairs with a decision; skip undecided / on-hold pairs")
 
+    cp = sub.add_parser("cascade", help="model cascade: agreement with the reviewers with and without it, pictures per tier")
+    cp.add_argument("--split", choices=["dev", "test"], default="dev")
+    cp.add_argument("--data", type=Path, default=REPO / "benchmark_data")
+    cp.add_argument("--splits", type=Path, default=REPO / "splits.json")
+    cp.add_argument("--out", type=Path, default=REPO / "results" / "cascade", help="folder of the CSVs and the remembered answers")
+
     args = ap.parse_args()
+    if args.cmd == "cascade":
+        from . import cascade  # here: the other benchmarks need neither the settings nor the cascade's packages
+
+        cascade.run(data_dir=args.data, splits_path=args.splits, split=args.split, out_dir=args.out)
+        return
     module = {"figures": figures, "captions": captions, "tables": tables}[args.cmd]
     extra = {"decided_only": args.decided_only} if args.cmd == "tables" else {}
     module.run(
