@@ -40,7 +40,7 @@ report.json: 134 pages, 0.7 s
 | not sure, so left apart | Two tables that may belong together (page where the first one ends). |
 | different column counts | Joined, but Docling read a different number of columns on some page, so values can sit under the wrong header. |
 
-The page numbers are where a person, or a stronger model, should look. These remarks are only printed (and in `summary`). They aren't written into the document, because docling-core would print them as text in the Markdown.
+The page numbers are where a person should look. With `--cascade`, [stronger models](../cascade/README.md) look first, in all three steps, and only what they don't solve is listed. These remarks are only printed (and in `summary`). They aren't written into the document, because docling-core would print them as text in the Markdown.
 
 ## What was measured (dev, 35 reports, models that never saw the report's company)
 

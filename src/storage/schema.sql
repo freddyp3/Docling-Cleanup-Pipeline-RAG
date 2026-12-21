@@ -67,7 +67,7 @@ CREATE TABLE IF NOT EXISTS tables (
     PRIMARY KEY (document_id, ref)
 );
 
--- Answers of the cascade's models, so that no model is asked (or paid) twice for the same picture. key: see src/cascade.
+-- Answers of the cascade's models, so that no model is asked (or paid) twice for the same question. key: see src/cascade.
 CREATE TABLE IF NOT EXISTS model_answers (
     key        text PRIMARY KEY,
     tier       text NOT NULL,

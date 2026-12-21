@@ -112,6 +112,14 @@ def is_empty(t: dict) -> bool:
     return not d.get("grid") or not d.get("num_rows") or not d.get("num_cols")
 
 
+def between(ix: DocIndex, a: str, b: str) -> list[dict]:
+    """Reading-order items after A and before B, without running headers / footers and without A's and B's own children
+    (A's caption follows A in reading order but sits above A on the page)."""
+    own = {c["$ref"] for t in (ix.tables[a], ix.tables[b]) for c in t.get("children", [])}
+    return [it for it in ix.order[ix.pos[a] + 1:ix.pos[b]]
+            if it["self_ref"] not in own and norm(it.get("text")) not in ix.repeated]
+
+
 def pair_features(ix: DocIndex, a: str, b: str) -> dict:
     A, B = ix.tables[a], ix.tables[b]
     doc = ix.doc
@@ -135,15 +143,11 @@ def pair_features(ix: DocIndex, a: str, b: str) -> dict:
     ca, cb = A["data"].get("num_cols", 0), B["data"].get("num_cols", 0)
     f["col_ratio"] = 0.0 if empty else min(ca, cb) / max(ca, cb)
 
-    # Between: reading-order items after A and before B, without running headers / footers and without A's
-    # and B's own children (A's caption follows A in reading order but sits above A on the page).
-    own = {c["$ref"] for t in (A, B) for c in t.get("children", [])}
-    between = [it for it in ix.order[ix.pos[a] + 1:ix.pos[b]]
-               if it["self_ref"] not in own and norm(it.get("text")) not in ix.repeated]
+    items = between(ix, a, b)
     f["heading_between"] = int(any(it.get("label") in ("section_header", "title") and not table_number(it.get("text"))
-                                   for it in between))
-    f["paragraph_between"] = int(any(it.get("label") == "text" and len(it.get("text", "")) > PARAGRAPH for it in between))
-    f["n_between"] = len(between)
+                                   for it in items))
+    f["paragraph_between"] = int(any(it.get("label") == "text" and len(it.get("text", "")) > PARAGRAPH for it in items))
+    f["n_between"] = len(items)
 
     f["space_below_a"] = max(0.0, 1 - ba[3] / ha)
     f["space_above_b"] = max(0.0, bb[1] / hb)

@@ -1,1 +1,1 @@
-"""Model cascade for the pictures that the logistic regression isn't sure about: small local VLM, then a frontier model."""
+"""Model cascade for what the logistic regressions aren't sure about: small local VLM, then a frontier model."""

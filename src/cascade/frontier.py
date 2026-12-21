@@ -1,6 +1,6 @@
 """Tier 3 of the cascade: a frontier model, through the official Anthropic SDK, with a structured output.
 
-Off unless FRONTIER_ENABLED, because it sends pictures from the reports to another company. It asks exactly what the VLM asks
+Off unless FRONTIER_ENABLED, because it sends pictures and text from the reports to another company. It asks exactly what the VLM asks
 (question.py), and isn't told what the VLM said. Everything the API or the network can do wrong becomes a TierError whose text
 names only the kind of error and the status code: the SDK's own error texts quote the server's message.
 """
@@ -15,8 +15,8 @@ import anthropic
 import httpx2  # the SDK's HTTP library (a dependency of anthropic 1.x): its InvalidURL is no AnthropicError
 from anthropic.types.beta import BetaMessage
 
-from .question import SCHEMA, SYSTEM, Misconfigured, Unreachable, parse_answer, render
-from .types import Answer, Question, TierError
+from .question import Misconfigured, Unreachable, make_prompt, parse_answer
+from .types import Answer, AnyQuestion, TierError
 
 if TYPE_CHECKING:
     from src.config import Settings
@@ -60,24 +60,25 @@ class FrontierTier:
     def __repr__(self) -> str:
         return f"FrontierTier(model={self.model!r}, min_conf={self.min_conf!r})"
 
-    def ask(self, question: Question) -> Answer:
+    def ask(self, question: AnyQuestion) -> Answer:
+        prompt = make_prompt(question)
+        content: list[dict] = [{"type": "text", "text": prompt.text}]
+        if question.image is not None:  # a table question has none
+            data = base64.b64encode(question.image).decode()
+            content.insert(0, {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}})
         try:
             if self._client is None:  # here, not in __init__: finding the credential can fail, and is then a TierError
                 self._client = self._make_client()
-            image = base64.b64encode(question.image).decode()
             # Never temperature, top_p, top_k, thinking, tool_choice or a last assistant message (prefill): all refused with 400.
             response = self._client.beta.messages.create(
                 model=self.model,
                 max_tokens=MAX_TOKENS,
                 betas=[BETA],
                 fallbacks="default",
-                output_config={"effort": "low", "format": {"type": "json_schema", "schema": SCHEMA}},
-                system=SYSTEM,
-                messages=[{"role": "user", "content": [
-                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": image}},
-                    {"type": "text", "text": render(question)},
-                ]}],
-            )  # fmt: skip
+                output_config={"effort": "low", "format": {"type": "json_schema", "schema": prompt.schema}},
+                system=prompt.system,
+                messages=[{"role": "user", "content": content}],
+            )
         except MISCONFIGURED as error:
             raise Misconfigured(f"the frontier model refused the setup: {_kind(error)}") from None
         except TypeError as error:  # the SDK found no credential at all, or doesn't take this call (another version)
@@ -94,7 +95,7 @@ class FrontierTier:
             raise Misconfigured("ANTHROPIC_API_KEY has a character that can't be sent") from None
         except (ValueError, RecursionError):  # a 200 whose body isn't JSON, or is nested too deep
             raise TierError("the frontier model's response is not JSON") from None
-        label, confidence = parse_answer(_text(response))
+        label, confidence = parse_answer(_text(response), prompt.labels)
         model = getattr(response, "model", None)
         return Answer(label, confidence, self.name, model if isinstance(model, str) and 0 < len(model) <= 100 else self.model)
 

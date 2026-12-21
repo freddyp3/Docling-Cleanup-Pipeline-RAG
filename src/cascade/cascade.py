@@ -1,7 +1,7 @@
-"""Asks one model after the other about the pictures that the logistic regression isn't sure about (rule pass_on).
+"""Asks one model after the other about what the logistic regressions of the three steps aren't sure about (pass_on).
 
-The first tier that is sure enough decides. If none is, or none answers, the picture stays: no failure removes a picture or
-stops a document. Every answer is remembered, so a repeated document costs no new calls.
+The first tier that is sure enough decides. If none is, or none answers, the result is as without a cascade: the picture
+stays, it keeps its most likely caption, the tables stay apart. No failure removes a picture or stops a document. Every answer is remembered, so a repeated document costs no new calls.
 """
 
 from __future__ import annotations
@@ -10,10 +10,13 @@ import hashlib
 import json
 import logging
 from collections import Counter
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from .question import SCHEMA, SYSTEM, Misconfigured, Unreachable, make_question, render
-from .types import Answer, AnswerStore, Question, Tier, TierError
+from src.merging.features import DocIndex
+
+from .question import Misconfigured, Unreachable, make_caption_question, make_prompt, make_question, make_table_question
+from .types import Answer, AnswerStore, AnyQuestion, Tier, TierError
 
 if TYPE_CHECKING:
     from src.config import Settings
@@ -57,35 +60,75 @@ class Cascade:
             tiers.append(FrontierTier(settings))
         return cls(tiers, answers)
 
-    def resolve(self, doc: dict, predictions: list[dict]) -> tuple[list[dict], Counter]:
-        """predictions from src.filtering.apply.predict, with the unsure ones decided where a tier is sure, and COUNTS.
+    def start(self) -> Run:
+        """For one document: its three steps share the counts, and a tier that can't be reached is given up for all of them."""
+        return Run(self)
 
-        "asked" are calls to a model (also failed ones), "remembered" are answers from the store, "solved" are pictures that
-        this tier decided, with a new or a remembered answer.
-        """
-        counts = Counter(dict.fromkeys(COUNTS, 0))
-        unreachable = Counter()  # per tier: times in a row. Only for this document, the next one tries again.
+    def resolve(self, doc: dict, predictions: list[dict]) -> tuple[list[dict], Counter]:
+        """Only the pictures: Run.figures and its counts."""
+        run = self.start()
+        return run.figures(doc, predictions), run.counts
+
+
+class Run:
+    """The cascade on one document. counts has COUNTS, over all steps: "asked" are calls to a model (also failed ones),
+    "remembered" are answers from the store, "solved" are cases that this tier decided, with a new or a remembered answer."""
+
+    def __init__(self, cascade: Cascade) -> None:
+        self.tiers, self.answers = cascade.tiers, cascade.answers
+        self.counts = Counter(dict.fromkeys(COUNTS, 0))
+        self._unreachable = Counter()  # per tier: times in a row. Only for this document, the next one tries again.
+
+    def figures(self, doc: dict, predictions: list[dict]) -> list[dict]:
+        """predictions from src.filtering.apply.predict, with the unsure ones decided where a tier is sure."""
         pictures = {p["self_ref"]: p for p in doc["pictures"] if p.get("content_layer") != "furniture"}
         out = []
         for prediction in predictions:
             picture = pictures.get(prediction["ref"])
-            if prediction["rule"] == "pass_on" and picture is not None and (question := make_question(doc, picture, prediction)):
-                prediction = self._decide(question, prediction, counts, unreachable)
+            if prediction["rule"] == "pass_on" and picture is not None and (answer := self._decide(make_question(doc, picture, prediction))):
+                if answer.label == "none":
+                    prediction = {**prediction, "rule": "keep", "tier": answer.tier}
+                else:
+                    prediction = {**prediction, "rule": "remove", "top": answer.label, "p_top": answer.confidence, "tier": answer.tier}
             out.append(prediction)
-        return out, counts
+        return out
 
-    def _decide(self, question: Question, prediction: dict, counts: Counter, unreachable: Counter) -> dict:
+    def captions(self, doc: dict) -> Callable[[dict, list[tuple[float, list[str]]]], list[str] | None]:
+        """The second_opinion for src.captioning.model.correct on this document."""
+
+        def second_opinion(picture: dict, blocks: list[tuple[float, list[str]]]) -> list[str] | None:
+            answer = self._decide(make_caption_question(doc, picture, blocks))
+            if answer is None:
+                return None
+            return [] if answer.label == "none" else blocks[int(answer.label) - 1][1]
+
+        return second_opinion
+
+    def tables(self, doc: dict) -> Callable[[dict], bool | None]:
+        """The second_opinion for src.merging.apply.merge_doc on this document."""
+        index: DocIndex | None = None
+
+        def second_opinion(pair: dict) -> bool | None:
+            nonlocal index
+            index = index or DocIndex(doc)  # only if there is a question
+            answer = self._decide(make_table_question(index, pair))
+            return None if answer is None else answer.label == "same"
+
+        return second_opinion
+
+    def _decide(self, question: AnyQuestion | None) -> Answer | None:
+        """The answer of the first tier that is sure enough. None: nobody is, or there is nothing to show them."""
+        if question is None:
+            return None
         for tier in self.tiers:
-            answer = self._answer(tier, question, counts, unreachable)
-            if answer is None or answer.confidence < tier.min_conf:
-                continue
-            counts[f"solved_{tier.name}"] += 1
-            if answer.label == "none":
-                return {**prediction, "rule": "keep", "tier": tier.name}
-            return {**prediction, "rule": "remove", "top": answer.label, "p_top": answer.confidence, "tier": tier.name}
-        return prediction
+            answer = self._answer(tier, question)
+            if answer is not None and answer.confidence >= tier.min_conf:
+                self.counts[f"solved_{tier.name}"] += 1
+                return answer
+        return None
 
-    def _answer(self, tier: Tier, question: Question, counts: Counter, unreachable: Counter) -> Answer | None:
+    def _answer(self, tier: Tier, question: AnyQuestion) -> Answer | None:
+        counts, unreachable = self.counts, self._unreachable
         key = answer_key(tier, question)
         if (answer := self.answers.get(key)) is not None:  # before the next check: it counts even if the server is dead
             counts["remembered"] += 1
@@ -95,6 +138,8 @@ class Cascade:
         counts[f"asked_{tier.name}"] += 1
         try:
             answer = tier.ask(question)
+            if answer.label not in make_prompt(question).labels:
+                raise TierError("the answer is no label of this question")
         except TierError as error:
             counts[f"failed_{tier.name}"] += 1
             log.warning("%s gave no answer for %s: %s", tier.name, question.ref, error)
@@ -110,10 +155,11 @@ class Cascade:
         return answer
 
 
-def answer_key(tier: Tier, question: Question) -> str:
-    """Changes with everything that can change the answer: the model, the prompt, the image, and what render() says about it.
+def answer_key(tier: Tier, question: AnyQuestion) -> str:
+    """Changes with everything that can change the answer: the model, the prompt, the image, and the text next to it.
 
     Not with min_conf: the threshold is applied to the remembered answer, so changing it costs no new calls.
     """
-    text = json.dumps([tier.name, tier.model, SYSTEM, SCHEMA, render(question)])
-    return hashlib.sha256(text.encode() + b"\0" + question.image).hexdigest()
+    prompt = make_prompt(question)
+    text = json.dumps([tier.name, tier.model, prompt.system, prompt.schema, prompt.text])
+    return hashlib.sha256(text.encode() + b"\0" + (question.image or b"")).hexdigest()

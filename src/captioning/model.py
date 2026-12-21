@@ -8,6 +8,7 @@ The fitted model is saved as JSON and applied with numpy, like the other two met
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -112,12 +113,16 @@ def best_blocks(rows: list[dict], probs: np.ndarray) -> dict[str, tuple[float, d
     return best
 
 
-def correct(doc: dict, model: Model, name: str = "") -> tuple[dict, list[dict]]:
+def correct(doc: dict, model: Model, name: str = "",
+            second_opinion: Callable[[dict, list[tuple[float, list[str]]]], list[str] | None] | None = None) -> tuple[dict, list[dict]]:
     """The corrected copy of a DoclingDocument (only caption links change), and one prediction per picture.
 
-    decision: caption, pass_on (caption given, but the model is unsure), none, or not_a_figure (furniture, running header / footer)."""
+    decision: caption, pass_on (caption given, but the model is unsure), none, or not_a_figure (furniture, running header / footer).
+    second_opinion: asked about every pass_on picture, with (probability, text refs) of its blocks, the most likely one first.
+    Returns the refs of the caption, [] for no caption, or None if it doesn't know either: then the most likely block stays."""
     rows = doc_rows(name, doc)
-    best = best_blocks(rows, model.proba(rows)) if rows else {}
+    probs = model.proba(rows) if rows else np.zeros(0)
+    best = best_blocks(rows, probs)
     in_play = {p.ref for p in pictures_in_play(doc)}
     texts = {t["self_ref"]: t.get("text", "") for t in doc.get("texts", [])}
     captions, predictions = {}, []
@@ -126,6 +131,10 @@ def correct(doc: dict, model: Model, name: str = "") -> tuple[dict, list[dict]]:
         p, row = best.get(ref, (0.0, None))
         given = row["refs"].split() if row and p >= model.cutoff else []
         decision = "not_a_figure" if ref not in in_play else "none" if not given else "caption" if p >= model.unsure else "pass_on"
+        if decision == "pass_on" and second_opinion is not None:
+            blocks = sorted(((float(q), r["refs"].split()) for r, q in zip(rows, probs) if r["picture"] == ref), key=lambda b: -b[0])
+            if (answer := second_opinion(pic, blocks)) is not None:
+                given, decision = answer, "caption" if answer else "none"
         captions[ref] = given
         predictions.append({
             "doc": name, "page": pic["prov"][0]["page_no"] if pic.get("prov") else "", "picture": ref, "decision": decision,

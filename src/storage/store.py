@@ -276,7 +276,7 @@ class Store:
 
 class PostgresAnswers:
     """The cascade's AnswerStore in the table model_answers. Its own connection, so that an answer is committed at once, also in
-    the middle of a document: a crash after it doesn't pay for the same picture again. A context manager."""
+    the middle of a document: a crash after it doesn't pay for the same question again. A context manager."""
 
     def __init__(self, database_url: str):
         self.conn = connect(database_url)

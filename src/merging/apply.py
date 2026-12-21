@@ -18,6 +18,7 @@ from __future__ import annotations
 import copy
 import json
 import re
+from collections.abc import Callable
 
 from .features import doc_rows, header_words
 from .model import Model, chains_from, predict
@@ -143,9 +144,15 @@ def merge_chains(doc: dict, chains: list[list[str]], note: bool = True) -> dict:
     return out
 
 
-def merge_doc(doc: dict, model: Model, skip: set[str] = frozenset(), note: bool = True) -> tuple[dict, list, list[dict]]:
+def merge_doc(doc: dict, model: Model, skip: set[str] = frozenset(), note: bool = True,
+              second_opinion: Callable[[dict], bool | None] | None = None) -> tuple[dict, list, list[dict]]:
     """One document from start to end: its merged copy, the chains of tables that were joined (merge_chains), and one
-    prediction per candidate pair (model.predict). skip: refs of its tables that are not data tables."""
+    prediction per candidate pair (model.predict). skip: refs of its tables that are not data tables.
+    second_opinion: asked about every pass_on pair, says whether it is one table, or None if it doesn't know either."""
     preds = predict(model, doc_rows("", doc, skip))
+    if second_opinion is not None:
+        for p in preds:
+            if p["decision"] == "pass_on" and (same := second_opinion(p)) is not None:
+                p["decision"] = "merge" if same else "separate"
     chains = chains_from(preds).get("", [])
     return merge_chains(doc, chains, note), chains, preds

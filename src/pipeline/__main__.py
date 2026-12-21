@@ -8,7 +8,7 @@ models that never saw its company.
 Options for --split: --data DIR (default benchmark_data), --splits FILE (default splits.json).
 
 --cascade (with --file or --split) also asks a small local vision model, and then a frontier model if that is switched on,
-about the pictures that the logistic regression isn't sure about. It needs the settings in src/config.py. Without it, no
+about everything that the three logistic regressions aren't sure about. It needs the settings in src/config.py. Without it, no
 setting is read.
 """
 
@@ -74,12 +74,12 @@ def report(s: dict, show_pages: bool = True) -> str:
     return "\n".join([
         f"  Pictures: {sum(removed.values())} of {s['pictures']} removed: " + ", ".join(f"{n} {name}" for name, n in removed.items()),
         f"            not sure, so kept: {count(s['unsure_pictures'])}",
-        *[f"            {line}" for line in cascade],
         f"  Captions: {s['captions_changed']} changed",
         f"            given, but not sure: {count(s['unsure_captions'])}",
         f"  Tables:   {s['tables']} before, {s['tables_after']} after: {s['pieces_joined']} pieces joined into {s['joined_tables']}",
         f"            not sure, so left apart: {count(s['unsure_tables'])}",
         f"            joined, but the pieces have different column counts: {count(s['uneven_tables'])}",
+        *[f"  {'Models:' if i == 0 else '':<10}{line}" for i, line in enumerate(cascade)],
     ])
 
 
@@ -119,7 +119,7 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=None, help="default: <file>_clean.json next to the input, or <data>/07_pipeline")
     ap.add_argument("--data", type=Path, default=REPO / "benchmark_data")
     ap.add_argument("--splits", type=Path, default=REPO / "splits.json")
-    ap.add_argument("--cascade", action="store_true", help="ask other models about the pictures that are unsure (see src/config.py)")
+    ap.add_argument("--cascade", action="store_true", help="ask other models about everything that is unsure (see src/config.py)")
     a = ap.parse_args()
     if a.split:
         return clean_split(a.data, a.splits, a.split, a.out or a.data / "07_pipeline", load_cascade() if a.cascade else None)

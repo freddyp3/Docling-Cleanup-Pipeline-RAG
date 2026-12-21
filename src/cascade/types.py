@@ -7,30 +7,84 @@ from typing import Protocol
 
 from src.filtering.model import LABELS  # the four kinds of furniture, and "none" for a real figure
 
+MAX_CANDIDATES = 5  # text blocks that a caption question offers
+CAPTION_LABELS = (*(str(n) for n in range(1, MAX_CANDIDATES + 1)), "none")  # the number of a candidate, or no caption
+TABLE_LABELS = ("same", "different")
+ALL_LABELS = {*LABELS, *CAPTION_LABELS, *TABLE_LABELS}
+Box = tuple[float, float, float, float]  # left, top, right, bottom: fractions of the page, from its top left
+
 
 @dataclass(frozen=True)
 class Question:
-    """One picture that the logistic regression wasn't sure about. It never holds the name of the report."""
+    """Figure filtering: a picture that may be furniture. No question ever holds the name of the report."""
 
     ref: str
     page: int
     pages: int  # in the whole document
     image: bytes  # PNG
     caption: str
-    box: tuple[float, float, float, float]  # left, top, right, bottom: fractions of the page, from its top left
+    box: Box
     guess: str  # the logistic regression's top category
     guess_p: float
 
 
 @dataclass(frozen=True)
+class Candidate:
+    """A text block that may be the caption."""
+
+    text: str
+    box: Box
+    p: float  # the logistic regression's probability
+
+
+@dataclass(frozen=True)
+class CaptionQuestion:
+    """Caption correction: which of these blocks is the picture's caption?"""
+
+    ref: str
+    page: int
+    pages: int
+    image: bytes  # PNG
+    box: Box
+    candidates: tuple[Candidate, ...]  # the most likely one first, at most MAX_CANDIDATES
+
+
+@dataclass(frozen=True)
+class Piece:
+    """What a table question shows of one of the two tables."""
+
+    page: int
+    box: Box
+    columns: int
+    title: str
+    header: tuple[str, ...]  # rows, cells joined with " | "
+    rows: tuple[str, ...]  # the rows next to the page break
+
+
+@dataclass(frozen=True)
+class TableQuestion:
+    """Table merging: does the second table continue the first one? Text only: Docling's JSON has no image of a table."""
+
+    ref: str  # both tables, for the log
+    first: Piece
+    second: Piece
+    between: tuple[str, ...]  # texts between the two
+    guess_p: float  # the logistic regression's probability that it is one table
+    image: None = None
+
+
+AnyQuestion = Question | CaptionQuestion | TableQuestion
+
+
+@dataclass(frozen=True)
 class Answer:
-    label: str  # one of LABELS
+    label: str  # one of the labels of its question
     confidence: float  # 0 to 1, as the model says it
     tier: str  # "vlm" or "frontier"
     model: str
 
     def __post_init__(self) -> None:
-        if self.label not in LABELS:
+        if self.label not in ALL_LABELS:
             raise ValueError(f"unknown label: {self.label!r}")
         if not 0 <= self.confidence <= 1:  # also refuses nan
             raise ValueError(f"confidence not between 0 and 1: {self.confidence!r}")
@@ -45,12 +99,12 @@ class Tier(Protocol):
     model: str
     min_conf: float
 
-    def ask(self, question: Question) -> Answer:
+    def ask(self, question: AnyQuestion) -> Answer:
         """Raises TierError, and nothing else, if there is no usable answer."""
 
 
 class AnswerStore(Protocol):
-    """Remembers answers, so that a model is never asked (or paid) twice for the same picture, also after a crash."""
+    """Remembers answers, so that a model is never asked (or paid) twice for the same question, also after a crash."""
 
     def get(self, key: str) -> Answer | None: ...
 

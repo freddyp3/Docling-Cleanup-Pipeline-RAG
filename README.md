@@ -6,10 +6,10 @@ Repairs what [Docling](https://github.com/docling-project/docling) gets wrong in
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.png">
-  <img alt="Docling JSON goes through Redis to Celery workers, which filter figures, link captions and merge tables, ask Ollama and then Claude if unsure, and store the result in PostgreSQL" src="docs/images/architecture.png">
+  <img alt="Docling reports go through a Redis job queue to parallel Celery workers, which filter figures, link captions and merge tables with logistic regression, ask a local vision model and then Claude if unsure, and store the result in PostgreSQL" src="docs/images/architecture.png">
 </picture>
 
-- **Small models first.** Logistic regressions need about a second per report on a CPU. Only unsure pictures go to a vision model.
+- **Small models first.** Logistic regressions need about a second per report on a CPU. Only unsure cases go to a vision model.
 - **Measured** on 15 reports from companies the models never saw.
 - **Survives crashes.** Tests kill workers at every step, wipe Redis and stop PostgreSQL: no document is lost or stored twice.
 
@@ -46,7 +46,7 @@ Raw Docling gets 83.8 % of the captions right. Most tables are easy cases. Score
 
 Optional, set up in `.env` (copy [.env.example](.env.example)):
 
-- **[Cascade](src/cascade/README.md)**: `--cascade` asks a local vision model about unsure pictures, then Claude if you switch it on.
+- **[Cascade](src/cascade/README.md)**: `--cascade` asks a local vision model when any of the three steps is unsure, then Claude if you switch it on.
 - **[Workers](src/workers/README.md)**: many documents at once, with Celery, Redis and PostgreSQL.
 
 ```bash
@@ -61,7 +61,7 @@ python -m src.workers enqueue FOLDER
 python -m pytest
 ```
 
-992 tests, on [made-up reports](tests/synthetic.py) and with fake vision models, so no data or API key is needed. Storage and worker tests start their own PostgreSQL and Redis, and are skipped if those aren't installed.
+1,025 tests, on [made-up reports](tests/synthetic.py) and with fake vision models, so no data or API key is needed. Storage and worker tests start their own PostgreSQL and Redis, and are skipped if those aren't installed.
 
 ## Repository
 

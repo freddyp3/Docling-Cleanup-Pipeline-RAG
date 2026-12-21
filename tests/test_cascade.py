@@ -306,13 +306,13 @@ def test_the_key_changes_with_everything_that_can_change_the_answer():
 
 def test_the_key_changes_with_the_prompt_and_the_schema(monkeypatch):
     """An edited prompt or schema is a new question: the plan's "prompt version" without a number to bump."""
-    from src.cascade import cascade
+    from src.cascade import question
 
     tier, q = FakeTier(), make_question(report(), report()["pictures"][6], prediction(PICTURES[6]))
     before = answer_key(tier, q)
-    monkeypatch.setattr(cascade, "SYSTEM", cascade.SYSTEM + " ")
+    monkeypatch.setattr(question, "SYSTEM", question.SYSTEM + " ")
     after_system = answer_key(tier, q)
-    monkeypatch.setattr(cascade, "SCHEMA", {**cascade.SCHEMA, "required": ["label"]})
+    monkeypatch.setattr(question, "SCHEMA", {**question.SCHEMA, "required": ["label"]})
     assert len({before, after_system, answer_key(tier, q)}) == 3
 
 
@@ -481,8 +481,14 @@ def test_error_classes():
 
 @pytest.fixture(scope="module")
 def unsure() -> Models:
-    """The models of test_unsure_cases_are_in_the_summary_not_in_the_document: every picture is pass_on."""
+    """The models of test_unsure_cases_are_in_the_summary_not_in_the_document: everything is pass_on, in all three steps."""
     return all_unsure(Models.load())
+
+
+@pytest.fixture(scope="module")
+def unsure_figures() -> Models:
+    """Only the pictures are pass_on."""
+    return replace(Models.load(), figures=all_unsure(Models.load()).figures)
 
 
 def all_unsure(models: Models) -> Models:
@@ -510,25 +516,25 @@ def test_without_a_cascade_the_summary_has_no_counts(unsure):
     assert not set(clean(report(), unsure)[1]) & set(COUNTS)
 
 
-def test_all_logos(unsure):
+def test_all_logos(unsure_figures):
     vlm = FakeTier(("logo", 0.95))
-    once, summary = clean(report(), unsure, Cascade([vlm]))
+    once, summary = clean(report(), unsure_figures, Cascade([vlm]))
     assert [p["content_layer"] for p in once["pictures"]] == ["furniture"] * 7
     assert all(p["captions"] == [] for p in once["pictures"]) and once["texts"][0]["parent"] == {"$ref": "#/body"}
     assert tree_problems(once) == []
     assert (summary["removed_logo"], summary["unsure_pictures"], summary["solved_vlm"], summary["asked_vlm"]) == (7, [], 7, 7)
     other = FakeTier(("none", 0.95))
-    twice, summary = clean(once, unsure, Cascade([other]))
+    twice, summary = clean(once, unsure_figures, Cascade([other]))
     assert twice == once and other.questions == [] and summary["asked_vlm"] == 0
 
 
-def test_a_second_run_on_a_mix_gives_the_same_document(unsure):
+def test_a_second_run_on_a_mix_gives_the_same_document(unsure_figures):
     map_image = make_question(report(), report()["pictures"][6], prediction(PICTURES[6])).image
     answer = lambda q: ("none", 0.9) if q.image == map_image else ("header_footer", 0.9) if q.page <= 3 else ("logo", 0.3)
-    once, summary = clean(report(), unsure, Cascade([FakeTier(answer)]))
+    once, summary = clean(report(), unsure_figures, Cascade([FakeTier(answer)]))
     assert [p["content_layer"] for p in once["pictures"]] == ["furniture"] * 3 + ["body"] * 4
     assert summary["unsure_pictures"] == [4, 5, 6] and summary["removed_header_footer"] == 3
-    twice, _ = clean(once, unsure, Cascade([FakeTier(answer)]))
+    twice, _ = clean(once, unsure_figures, Cascade([FakeTier(answer)]))
     assert twice == once
 
 
@@ -542,10 +548,10 @@ def test_the_frontier_model_decides_what_the_vlm_does_not(unsure):
 
 
 @pytest.fixture
-def fake_cascade(monkeypatch, unsure):
+def fake_cascade(monkeypatch, unsure_figures):
     """--cascade with fake settings and a fake VLM that calls everything a logo, except the map (page 3, no caption)."""
     tiers = []
-    monkeypatch.setattr(Models, "load", classmethod(lambda cls, folder=None: unsure))
+    monkeypatch.setattr(Models, "load", classmethod(lambda cls, folder=None: unsure_figures))
     monkeypatch.setattr(Settings, "load", classmethod(lambda cls, env=None, env_file=None: Settings()))
 
     def from_settings(cls, settings, answers=None):

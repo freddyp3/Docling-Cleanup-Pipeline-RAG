@@ -29,11 +29,11 @@ class Settings:
     vlm_timeout_s: float = 60.0
     vlm_min_conf: float = 0.8  # below this, the question goes on to the frontier model
 
-    # Cascade, tier 3: a frontier model. Off unless switched on, because it sends pictures from the reports to another company.
+    # Cascade, tier 3: a frontier model. Off unless switched on, because it sends pictures and text from the reports to another company.
     frontier_enabled: bool = False
     frontier_model: str = "claude-opus-5-5"
     frontier_timeout_s: float = 120.0
-    frontier_min_conf: float = 0.5  # below this, nobody is sure: the picture stays
+    frontier_min_conf: float = 0.5  # below this, nobody is sure: the result is as without a cascade
     anthropic_api_key: str | None = field(default=None, repr=False)
 
     # Workers

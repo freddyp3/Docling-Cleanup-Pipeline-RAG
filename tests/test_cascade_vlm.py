@@ -364,11 +364,19 @@ def numbers(printed: str, what: str) -> tuple[int, ...]:
 
 
 def test_end_to_end_with_a_vlm(pipeline, capsys):
-    """Logos on pages 1 to 3 are removed, the map kept, the logos on pages 4 to 6 are left unsure (confidence too low)."""
+    """All three steps ask. Logos on pages 1 to 3 are removed, the map kept, the logos on pages 4 to 6 are left unsure (confidence
+    too low). The map gets the second block as its caption. The drill holes are one table, the assays another."""
     map_image = base64.b64encode(question().image).decode()
 
     def answer(r: Request) -> tuple:
         user = r.body["messages"][1]
+        labels = r.body["format"]["properties"]["label"]["enum"]
+        if "same" in labels:
+            assert "images" not in user
+            return 200, ollama(json.dumps({"label": "different" if "Sample" in user["content"] else "same", "confidence": 0.9}))
+        if "1" in labels:
+            assert user["images"] == [map_image]
+            return 200, ollama('{"label": "2", "confidence": 0.9}')
         page = int(re.match(r"Page: (\d+) of 6", user["content"])[1])
         if user["images"] == [map_image]:
             return 200, ollama('{"label": "none", "confidence": 0.95}')
@@ -379,7 +387,10 @@ def test_end_to_end_with_a_vlm(pipeline, capsys):
     assert [p["content_layer"] for p in doc["pictures"]] == ["furniture"] * 3 + ["body"] * 4
     assert "3 of 7 removed: 0 page headers / footers, 3 logos" in printed and "not sure, so kept: 3 (page 4, 5, 6)" in printed
     asked, solved, failed = numbers(printed, "local model")
-    assert (asked, solved, failed) == (len(server.requests), 4, 0) == (7, 4, 0)
+    assert (asked, solved, failed) == (len(server.requests), 7, 0) == (10, 7, 0)
+    assert doc["pictures"][6]["captions"] == [{"$ref": "#/texts/3"}]
+    assert [[p["page_no"] for p in t["prov"]] for t in doc["tables"]] == [[1], [2], [4, 5], [6]]
+    assert numbers(printed, "given, but not sure") == (0,) and numbers(printed, "not sure, so left apart") == (0,)
     assert numbers(printed, "frontier model") == (0, 0, 0) and numbers(printed, "answers remembered from before") == (0,)
     assert all(SECRET_NAME.encode() not in r.raw and b"Secret" not in r.raw for r in server.requests)
 

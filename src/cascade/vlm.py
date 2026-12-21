@@ -1,8 +1,8 @@
 """Tier 2 of the cascade: a small vision model on this machine, served by Ollama (POST /api/chat).
 
-The answer is forced into SCHEMA by Ollama's `format`, and checked again by parse_answer: a small model can still send
-nonsense. Everything that can go wrong with the server becomes a TierError, so a dead or lying model only means that the
-picture is kept.
+The answer is forced into the schema by Ollama's `format`, and checked again by parse_answer: a small model can still send
+nonsense. Everything that can go wrong with the server becomes a TierError, so a dead or lying model only means that
+the result is as without it.
 
 vlm_url may hold a user and a password. httpx logs every request at INFO with the full URL, and Celery puts the root logger
 on INFO, so the logger `httpx` is set to WARNING here. Error texts name only the kind of error and the status code, never
@@ -18,8 +18,8 @@ from typing import TYPE_CHECKING
 
 import httpx
 
-from .question import SCHEMA, SYSTEM, Misconfigured, Unreachable, parse_answer, render
-from .types import Answer, Question, TierError
+from .question import Misconfigured, Prompt, Unreachable, make_prompt, parse_answer
+from .types import Answer, AnyQuestion, TierError
 
 if TYPE_CHECKING:
     from src.config import Settings
@@ -46,27 +46,29 @@ class VlmTier:
     def __repr__(self) -> str:
         return f"VlmTier(model={self.model!r}, min_conf={self.min_conf!r})"
 
-    def ask(self, question: Question) -> Answer:
-        label, confidence = parse_answer(self._content(self._post(question)))
+    def ask(self, question: AnyQuestion) -> Answer:
+        prompt = make_prompt(question)
+        label, confidence = parse_answer(self._content(self._post(self._body(prompt, question.image))), prompt.labels)
         return Answer(label, confidence, self.name, self.model)
 
-    def _body(self, question: Question) -> dict:
-        """What is sent: the image is already a prepared PNG (see question.prepare_image)."""
+    def _body(self, prompt: Prompt, image: bytes | None) -> dict:
+        """What is sent: the image is already a prepared PNG (see question.prepare_image). A table question has none."""
+        images = {} if image is None else {"images": [base64.b64encode(image).decode("ascii")]}
         return {
             "model": self.model,
             "stream": False,
-            "format": SCHEMA,
+            "format": prompt.schema,
             "options": {"temperature": 0, "num_predict": NUM_PREDICT},
             "messages": [
-                {"role": "system", "content": SYSTEM},
-                {"role": "user", "content": render(question), "images": [base64.b64encode(question.image).decode("ascii")]},
+                {"role": "system", "content": prompt.system},
+                {"role": "user", "content": prompt.text, **images},
             ],
         }
 
-    def _post(self, question: Question) -> httpx.Response:
+    def _post(self, body: dict) -> httpx.Response:
         """One request, without a connection pool (safe after a fork), a proxy from the environment, or redirects."""
         try:
-            response = httpx.post(self._url, json=self._body(question), timeout=self._timeout, trust_env=False, follow_redirects=False)
+            response = httpx.post(self._url, json=body, timeout=self._timeout, trust_env=False, follow_redirects=False)
         except httpx.UnsupportedProtocol:  # a TransportError too, so first: VLM_URL without http://, or empty
             raise Misconfigured("VLM_URL is not an http address") from None
         except httpx.TransportError as error:  # connection refused or closed, timeout

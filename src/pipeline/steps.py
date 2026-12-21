@@ -1,7 +1,7 @@
 """The three steps in order: figure filtering -> caption correction -> table merging.
 
 clean() reads nothing but the document and the trained models it is given: no labels, no PDF, no other documents. With a
-cascade it also asks other models about the pictures that the logistic regression isn't sure about.
+cascade, every step also asks other models about what its logistic regression isn't sure about.
 """
 
 from __future__ import annotations
@@ -50,19 +50,20 @@ def clean(doc: dict, models: Models, cascade: Cascade | None = None) -> tuple[di
     # 1. Figure filtering. Pictures that are already furniture (from an earlier run) are left as they are.
     done = {p["self_ref"] for p in doc["pictures"] if p.get("content_layer") == "furniture"}
     pictures = [p for p in predict(models.figures, doc_rows("", doc, {}, models.figures.keywords)) if p["ref"] not in done]
-    asked = {}
-    if cascade is not None:
-        pictures, asked = cascade.resolve(doc, pictures)
+    run = cascade.start() if cascade is not None else None
+    if run:
+        pictures = run.figures(doc, pictures)
     removed = [p for p in pictures if p["rule"] == "remove"]
     # First move the caption text of a removed picture out of it: docling-core prints no text that is inside a removed picture.
     filtered = annotate(apply_captions(doc, {p["ref"]: [] for p in removed}), removed)
 
     # 2. Caption correction, for the pictures that are left.
-    captioned, captions = captioning.correct(filtered, models.captions)
+    captioned, captions = captioning.correct(filtered, models.captions, second_opinion=run.captions(filtered) if run else None)
 
     # 3. Table merging. Tables of contents are skipped: Docling labels them `document_index`.
     contents = {t["self_ref"] for t in doc["tables"] if t.get("label") == "document_index"}
-    merged, chains, pairs = merge_doc(captioned, models.tables, contents, note=False)
+    merged, chains, pairs = merge_doc(captioned, models.tables, contents, note=False,
+                                      second_opinion=run.tables(captioned) if run else None)
 
     kinds = Counter(p["top"] for p in removed)
     tables = {t["self_ref"]: t for t in captioned["tables"]}
@@ -80,5 +81,5 @@ def clean(doc: dict, models: Models, cascade: Cascade | None = None) -> tuple[di
         "joined_tables": len(chains),
         "unsure_tables": [p["page_a"] for p in pairs if p["decision"] == "pass_on"],
         "uneven_tables": [tables[chain[0]]["prov"][0]["page_no"] for chain in uneven],
-        **asked,
+        **(run.counts if run else {}),
     }
