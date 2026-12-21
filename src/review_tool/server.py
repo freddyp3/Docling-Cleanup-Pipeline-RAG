@@ -408,7 +408,7 @@ class ReviewState:
         return out
 
     # --- cover pages ------------------------------------------------------------
-    # The first pages of each dev document, for building the logo keyword list (v1 plan, T1.0).
+    # The first pages of each dev document, for building the logo keyword list.
     # Keywords and reviewed pages are saved in 03_manual_refined/logo_keywords.json:
     #   {"keywords": ["Prepared for", ...], "reviewed": {"<doc>": [1, 2]}}
 

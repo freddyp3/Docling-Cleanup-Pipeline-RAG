@@ -1,6 +1,6 @@
 pandas==3.0
 numpy>=2.4
-scikit-learn
+scikit-learn>=1.5,<1.14
 pillow>=11
 pytest
 scipy

@@ -1,4 +1,4 @@
-"""Figure filtering v1 models (plan T3.1-T3.3).
+"""Figure filtering v1 models.
 
 One logistic regression per furniture category, one-vs-rest (category c vs every other label,
 `none` included), on the category's MODEL_FEATURES after standardising. Features come from

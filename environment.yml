@@ -9,7 +9,7 @@ dependencies:
   - pandas=3.0
   - pillow>=11
   - pytest
-  - scikit-learn>=1.5
+  - scikit-learn>=1.5,<1.14
   - scipy
   - pip=26
   # cascade and workers (the plain pipeline doesn't need these)

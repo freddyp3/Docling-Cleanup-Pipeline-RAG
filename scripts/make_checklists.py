@@ -8,8 +8,8 @@ picture has been checked is saved in its annotation (label_checked), not in the 
 Lists:
 - dev_other: every dev picture labelled "other" (mostly signatures), to confirm the label.
 - signature_draft_errors: dev pictures the draft signature rule gets wrong. The rule and its
-  numbers are the planning draft from 2026-11-19, kept as-is so the list matches what was
-  discussed. They are not justified yet: Phase 1 of the v1 plan derives the real thresholds.
+  numbers are an early draft, kept as-is so the list matches what was
+  discussed. The final thresholds come from src/filtering, not from here.
 """
 
 from __future__ import annotations

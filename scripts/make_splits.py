@@ -1,7 +1,7 @@
 """Create a fixed dev/test split of the evaluation documents.
 
 Docs are grouped by company ID (the leading number in the filename), so every
-doc from one company lands on the same side. Run once and commit the output.
+doc from one company lands on the same side. Run once and keep the output: a new split makes old scores useless.
 
 Usage:
     python scripts/make_splits.py

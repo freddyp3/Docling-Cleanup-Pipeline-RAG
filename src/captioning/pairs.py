@@ -19,7 +19,7 @@ FEATURES = {  # what the model uses
     "usual_side": "how many of the report's nearby captions are on this side of their picture (-1 none, 1 all)",
     "docling_link": "Docling already linked the two",
 }
-TESTED = {  # tried on dev and left out: they didn't help (results/captions_v2/README.md)
+TESTED = {  # tried on dev and left out: they didn't help (docs/caption_correction.md)
     "below": "the block is below the picture",
     "lined_up": "how much of their width they share",
     "picture_between": "another picture is in between",

@@ -114,7 +114,7 @@ def write_report(res: dict, out_dir: Path, source: Path) -> tuple[Path, Path]:
 
     counts = res["counts"]
     lines = [
-        f"# T1.2 feature analysis: {cat}",
+        f"# Feature analysis: {cat}",
         "",
         f"Made by `python -m src.filtering analyze --category {cat}` from `{source}`. "
         "Feature definitions: `src/filtering/features.py`.",
@@ -155,7 +155,7 @@ def write_report(res: dict, out_dir: Path, source: Path) -> tuple[Path, Path]:
     if top is not None:
         for title, frame in (
             (f"{cat} pictures the strongest feature (`{top.feature}` {top.side} {_num(top.value)}) misses", res["missed"]),
-            (f"Other pictures it wrongly catches", res["false_caught"]),
+            ("Other pictures it wrongly catches", res["false_caught"]),
         ):
             lines += ["", f"## {title} (first {N_EXAMPLES})", ""]
             if frame.empty:

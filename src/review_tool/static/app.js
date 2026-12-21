@@ -917,7 +917,7 @@ TABS.tables = {
 };
 
 // ---------- tab: cover pages ----------
-// The first pages of each dev document, for building the logo keyword list (v1 plan, T1.0).
+// The first pages of each dev document, for building the logo keyword list.
 // Keywords and reviewed pages are saved in 03_manual_refined/logo_keywords.json.
 const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 

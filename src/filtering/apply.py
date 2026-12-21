@@ -1,4 +1,4 @@
-"""Apply figure filtering v1 to DoclingDocument JSONs (T2.1, T3.3) and list its errors.
+"""Apply figure filtering v1 to DoclingDocument JSONs and list its errors.
 
 Output: a copy of each input JSON. Only the pictures the model removes change:
 content_layer -> "furniture", captions -> [] (the caption text items stay in body), and a

@@ -1,8 +1,7 @@
 """Settings of the cascade and the workers, from environment variables or the .env file in the repo root.
 
 A variable in the environment wins over the same one in .env. The plain pipeline (python -m src.pipeline --file) needs none
-of this. Copy .env.example to .env and replace the placeholders. A value that still says `changeme` counts as not set,
-so a forgotten placeholder is a clear message, not a connection to nowhere. .env is never committed.
+of this. Copy .env.example to .env and fill in what you use. An empty value counts as not set. .env is never committed.
 """
 
 from __future__ import annotations
@@ -13,7 +12,6 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-PLACEHOLDER = "changeme"
 TRUE, FALSE = {"1", "true", "yes", "on"}, {"0", "false", "no", "off"}
 
 
@@ -54,7 +52,7 @@ class Settings:
         kwargs = {}
         for f in fields(cls):
             raw = (values.get(f.name.upper()) or "").strip()
-            if raw and PLACEHOLDER not in raw.lower():
+            if raw:
                 kwargs[f.name] = _parse(f.name.upper(), raw, f.type)
         settings = cls(**kwargs)
         settings._check()
@@ -72,7 +70,7 @@ class Settings:
         """The value of database_url or redis_url, or a message that says what to fill in."""
         value = getattr(self, name)
         if not value:
-            raise SystemExit(f"{name.upper()} is not set: copy .env.example to .env and replace the placeholder")
+            raise SystemExit(f"{name.upper()} is not set: copy .env.example to .env and fill it in")
         return value
 
 

@@ -1,6 +1,11 @@
-# Data folder: only the reviewed ground truth is tracked.
-benchmark_data/*
-!benchmark_data/03_manual_refined/
+# Reports, labels and scores per report stay on this machine
+benchmark_data/
+splits.json
+results/*
+!results/README.md
+!results/*_summary.csv
+!results/*_by_category.csv
+
 .venv/
 .claude/launch.json
 __pycache__/
@@ -9,3 +14,4 @@ __pycache__/
 .env
 .env.*
 !.env.example
+.ruff_cache/
