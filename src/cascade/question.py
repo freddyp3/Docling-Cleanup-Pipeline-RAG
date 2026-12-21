@@ -118,7 +118,7 @@ def parse_answer(text: object) -> tuple[str, float]:
         raise TierError("the answer is not a short text")
     try:
         answer = json.loads(text)
-    except (ValueError, RecursionError):
+    except ValueError:
         raise TierError("the answer is not JSON") from None
     if not isinstance(answer, dict) or answer.keys() != {"label", "confidence"}:
         raise TierError("the answer doesn't have exactly a label and a confidence")

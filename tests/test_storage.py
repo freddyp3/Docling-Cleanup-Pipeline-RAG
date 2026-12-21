@@ -366,6 +366,19 @@ def test_lease_renew_while_save_items_of_the_same_claim_commits(store, database_
             renewer.renew(Claim(claim.document_id, claim.path, claim.sha256, claim.attempt, claim.token + 1), LEASE)
 
 
+def test_lease_renewed_after_waiting_for_the_row_has_its_full_length(store, database_url):
+    claim = claimed(store)
+    with psycopg.connect(database_url) as locker:
+        locker.execute("SELECT id FROM documents WHERE id = %s FOR UPDATE", (claim.document_id,))
+        renewing = Background(lambda: store.renew(claim, LEASE))
+        wait_for_lock_waits(database_url, 1)
+        time.sleep(1)
+        [(released,)] = sql(database_url, "SELECT clock_timestamp()")
+    renewing.result()
+    [(until,)] = sql(database_url, "SELECT lease_until FROM documents WHERE id = %s", (claim.document_id,))
+    assert (until - released).total_seconds() >= LEASE
+
+
 def test_lease_judged_by_the_database_clock(store, database_url, monkeypatch):
     """The worker's clock is a day ahead: its lease is still valid until lease_until is moved back in SQL."""
     assert not {"time", "datetime"} & set(vars(store_module))
@@ -454,6 +467,30 @@ def test_fail_and_reset(store, database_url):
     assert row(database_url, claim.document_id)[:3] == ("queued", 0, 2)
     assert store.load_cleaned(claim.document_id) == (document(), {"pages": 1})  # checkpoint kept
     assert sql(database_url, "SELECT lease_owner, lease_until, finished_at FROM documents") == [(None, None, None)]
+
+
+def ended(url: str, document_id: int) -> tuple:
+    """lease_owner, lease_until, and whether there is a finished_at"""
+    return sql(url, "SELECT lease_owner, lease_until, finished_at IS NOT NULL FROM documents WHERE id = %s", (document_id,))[0]
+
+
+def test_lease_and_end_time_after_each_way_to_end(store, database_url):
+    claim = claimed(store)
+    store.fail(claim, "try again", retry=True)
+    assert ended(database_url, claim.document_id) == (None, None, False)
+    claim = store.claim(claim.document_id, "worker\x00-1", LEASE, 3)
+    assert ended(database_url, claim.document_id)[0] == "worker-1"  # U+0000 is taken out
+    store.save_cleaned(claim, document(), {})
+    store.save_items(claim)
+    assert ended(database_url, claim.document_id) == (None, None, True)
+    assert row(database_url, claim.document_id) == ("done", 2, 2, None)  # the error of the first attempt is gone
+    failed = claimed(store, "b" * 64)
+    store.fail(failed, "no", retry=False)
+    assert ended(database_url, failed.document_id) == (None, None, True)
+    crashed = claimed(store, "c" * 64)
+    expire(database_url, crashed.document_id)
+    assert store.claim(crashed.document_id, "worker-2", LEASE, 1) is None  # out of attempts
+    assert ended(database_url, crashed.document_id) == (None, None, True)
 
 
 def test_reset_only_failed(store, database_url):

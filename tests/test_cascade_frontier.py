@@ -331,6 +331,13 @@ def test_an_sdk_that_does_not_take_the_call_is_not_called_a_missing_key(monkeypa
     assert counts["failed_frontier"] == 1 and calls == []  # given up at once, like a wrong key
 
 
+def test_a_key_that_cannot_be_sent_is_given_up_at_once(monkeypatch):
+    settings = Settings(vlm_enabled=False, frontier_enabled=True, anthropic_api_key="sk-ant-\udcff")
+    error, sent = ask(monkeypatch, replies((200, body(message()))), settings)
+    assert type(error) is Misconfigured and "ANTHROPIC_API_KEY" in str(error) and sent == []
+    assert_clean(error)
+
+
 def test_a_wrong_key_costs_one_request_for_a_whole_document(monkeypatch):
     with fake_server(replies(error_body(401))) as server:
         monkeypatch.setenv("ANTHROPIC_BASE_URL", server.url)
@@ -363,6 +370,18 @@ def test_no_key_server_message_or_caption_in_logs_or_reprs(monkeypatch, caplog):
         for secret in (KEY, SERVER_SECRET, "Confidential", "Secret"):
             assert secret not in shown, (secret, shown)
     assert "frontier gave no answer for #/pictures/2" in caplog.text
+
+
+def test_a_password_in_the_base_url_is_not_logged(monkeypatch, caplog):
+    """httpx2 logs every URL at INFO, unless frontier.py sets its logger."""
+    caplog.set_level(logging.INFO)  # as Celery does it
+    with fake_server(replies((200, body(message())))) as server:
+        monkeypatch.setenv("ANTHROPIC_BASE_URL", server.url.replace("http://", "http://user:secretpw@"))
+        assert FrontierTier(SETTINGS).ask(question()).label == "logo"
+        assert "secretpw" not in caplog.text
+        caplog.set_level(logging.INFO, logger="httpx2")  # shows that this test can see a leak
+        FrontierTier(SETTINGS).ask(question())
+        assert "secretpw" in caplog.text
 
 
 # ---------- in the cascade ----------

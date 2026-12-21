@@ -90,6 +90,8 @@ class FrontierTier:
             raise Unreachable(f"the frontier model can't be reached: {_kind(error)}") from None
         except anthropic.AnthropicError as error:  # another status (400, 413, 422, ...), or a response the SDK can't read
             raise TierError(f"the frontier model gave no answer: {_kind(error)}") from None
+        except UnicodeEncodeError:  # a lone surrogate, from a byte in the environment that isn't UTF-8
+            raise Misconfigured("ANTHROPIC_API_KEY has a character that can't be sent") from None
         except (ValueError, RecursionError):  # a 200 whose body isn't JSON, or is nested too deep
             raise TierError("the frontier model's response is not JSON") from None
         label, confidence = parse_answer(_text(response))

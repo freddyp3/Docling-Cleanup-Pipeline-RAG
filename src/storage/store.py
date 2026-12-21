@@ -157,6 +157,8 @@ class Store:
         """The lease ends lease_s from now. A document that this same claim has already finished is fine: the renewing thread may
         have waited for the lock of save_items, and must not report a loss after a success."""
         with self.conn.transaction():
+            # Get the lock first: PostgreSQL works out the new lease_until before it waits for a lock, so it would be too early.
+            self.conn.execute("SELECT id FROM documents WHERE id = %s FOR UPDATE", (claim.document_id,))
             renewed = self.conn.execute(
                 """UPDATE documents SET lease_until = clock_timestamp() + make_interval(secs => %s)
                    WHERE id = %s AND claims = %s AND status = 'running' RETURNING id""",

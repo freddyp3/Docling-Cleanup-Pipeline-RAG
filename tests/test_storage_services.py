@@ -64,6 +64,10 @@ def test_redis_refuses_a_wrong_or_missing_password(redis_server):
             client.ping()
 
 
+def test_the_password_file_of_initdb_is_gone(postgres):
+    assert not (postgres.log.parent / "password").exists()
+
+
 def test_the_password_is_not_in_the_process_list_or_the_log(postgres, redis_server):
     everything = processes("")
     for server in (postgres, redis_server):
