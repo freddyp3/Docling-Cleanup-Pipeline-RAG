@@ -37,6 +37,7 @@ class VlmTier:
 
     name = "vlm"
     reads_pages = False  # a small model invents text too easily
+    only_confirms = True  # and is often sure and wrong: against the logistic regression, the frontier model decides
 
     def __init__(self, settings: Settings) -> None:
         self.model = settings.vlm_model

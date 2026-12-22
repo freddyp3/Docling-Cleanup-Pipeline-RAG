@@ -12,7 +12,7 @@ from src.benchmark.captions import GtCaption
 from src.captioning import compare
 from src.captioning.__main__ import run_v2
 from src.captioning.assign import tree_problems
-from src.captioning.model import Model, best_blocks, correct, fit, load_rows, matrix
+from src.captioning.model import Model, best_blocks, correct, fit, holds_part, load_rows, matrix
 from src.captioning.pairs import FEATURES, TESTED, candidates, doc_rows, pictures_in_play
 from tests.test_captioning import caps, make_doc
 
@@ -322,6 +322,22 @@ def test_outcomes_and_causes():
     assert compare.cause(GtCaption(["t1"]), [], texts, 1, True, None) == "probability below the cutoff"
 
 
+@pytest.mark.parametrize("block, typed, unclear", [
+    ("Figure 1-1: Output of the first", "Figure 1-1: Output of the first site per year", True),  # cut off
+    ("Figure 1: North Figure 2: South", "Figure 2: South", True),  # two captions in one block
+    ("rigure 2 Map of the sites", "Figure 2 Map of the sites, 2001", True),  # a reading error
+    ("Figure 3: Photos of the visit", "The main gate", False), ("", "Map", False),
+])  # fmt: skip
+def test_a_block_that_holds_a_part_of_a_typed_caption(block, typed, unclear):
+    assert holds_part(block, typed) is unclear
+
+
+def test_unclear_pairs_are_not_learned_from():
+    rows = training_rows()
+    noise = [{**r, "label": 1 - r["label"], "unclear": 1} for r in rows[:20]]
+    assert fit(rows + noise) == fit(rows) != fit(rows + [{**r, "unclear": 0} for r in noise])
+
+
 # ---------- files ----------
 
 
@@ -358,6 +374,18 @@ def test_run_writes_documents_predictions_and_the_model(data):
     lines = (data / "out" / "caption_v2_predictions.csv").read_text().splitlines()
     assert len(lines) == 1 + 4 * 3 and lines[0].startswith("doc,page,picture,decision,probability,refs")
     assert Model.load(data / "m.json").training_docs == ["1_a", "2_a", "3_a"]
+
+
+def test_a_typed_caption_makes_its_cut_off_block_unclear(data):
+    path = data / "03_manual_refined" / "annotations" / "1_a.json"
+    truth = json.loads(path.read_text())
+    truth["pictures"]["#/pictures/0"] |= {"captions": [], "caption_text": "Figure 1: Map1_a of the north"}
+    path.write_text(json.dumps(truth))
+    rows, _, _ = load_rows(data, ["1_a"])
+    assert {r["refs"]: (r["label"], r["unclear"]) for r in rows["1_a"] if r["picture"] == "#/pictures/0"} == {
+        "#/texts/0": (0, 1), "#/texts/3": (0, 0),
+    }  # fmt: skip
+    assert sum(r["unclear"] for r in rows["1_a"]) == 1
 
 
 def test_a_reports_own_labels_never_reach_its_prediction(data):

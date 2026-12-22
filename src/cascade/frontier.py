@@ -50,6 +50,7 @@ UNREACHABLE = (
 class FrontierTier:
     name = "frontier"
     reads_pages = True
+    only_confirms = False
 
     def __init__(self, settings: Settings) -> None:
         self.model = settings.frontier_model

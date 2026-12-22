@@ -2,8 +2,8 @@
 
 Gives every real figure in a Docling document its caption. Two versions:
 
-- **v2**: a logistic regression says how likely each text block is to be a picture's caption. Accuracy on the 15 test reports: 0.950.
-- **v1**: hand-written rules. Test: 0.942 (raw Docling: 0.838). Kept for comparison, described further down.
+- **v2**: a logistic regression says how likely each text block is to be a picture's caption. Accuracy on the 15 test reports: 0.927.
+- **v1**: hand-written rules. Test: 0.921 (raw Docling: 0.813). Kept for comparison, described further down.
 
 Both read one DoclingDocument JSON and write a copy where only `pictures[*].captions` and the matching `parent` / `children` links change. No text is added, removed or renumbered.
 
@@ -32,41 +32,37 @@ From code: `correct(doc, Model.load(path))` in `model.py` returns the corrected 
 
    | Feature | What it says | Weight |
    |---|---|---|
-   | `nearest_block` | no other candidate is closer to this picture | +3.6 |
-   | `usual_side` | how many of the report's captions on nearby pages are on this side of their picture (-1 none, 1 all) | +3.0 |
-   | `nearest_picture` | no other picture is closer to this block | +2.3 |
-   | `docling_link` | Docling already linked the two | +1.8 |
+   | `nearest_block` | no other candidate is closer to this picture | +4.1 |
+   | `usual_side` | how many of the report's captions on nearby pages are on this side of their picture (-1 none, 1 all) | +3.4 |
+   | `nearest_picture` | no other picture is closer to this block | +2.0 |
+   | `docling_link` | Docling already linked the two | +1.5 |
    | `distance` | points between them, on a log scale (5 vs 20 matters more than 205 vs 220) | -0.7 |
 
-   Weight = how much the score goes up when the feature goes up by 1 (model trained on all of dev).
+   Weight = how much the score goes up when the feature goes up by 1 (model trained on all of dev). Pairs whose block holds only a part of the right caption, or more than it (`holds_part`), are left out of the training.
 4. **Probability** (`model.py`). Logistic regression adds up the weighted features and turns the sum into a probability from 0 to 1. Examples from the final model:
 
    | Block | Probability |
    |---|---|
    | 10 pt away, usual side, linked by Docling | 1.00 |
-   | 50 pt away, usual side, not linked | 0.94 |
-   | caption 250 pt down, with another photo in between | 0.35 |
-   | 15 pt away, wrong side, closer to the picture above | 0.02 |
+   | 50 pt away, usual side, not linked | 0.97 |
+   | caption 250 pt down, with another photo in between | 0.58 |
+   | 15 pt away, wrong side, closer to the picture above | 0.01 |
 
 5. **Decision.** Each picture takes its most likely block if the probability is at least 0.2, otherwise it gets no caption. Several pictures can share a block (one caption under a row of photos).
 
-`caption_v2_predictions.csv`, next to the output, has one row per picture. `decision` is `caption`, `pass_on` (a caption was given, but its probability is under 0.5, so a person or a stronger model should look), `none`, or `not_a_figure`. `pass_on` catches only part of the mistakes: 22 of 58 on dev, 5 of 53 on test.
+`caption_v2_predictions.csv`, next to the output, has one row per picture. `decision` is `caption`, `pass_on` (a caption was given, but its probability is under 0.5, so a person or a stronger model should look), `none`, or `not_a_figure`. `pass_on` catches only part of the mistakes: 12 of 61 on dev, 8 of 77 on test.
 
 ### Known limits
 
 Counts are pictures v2 gets wrong for that reason, on the 35 dev and 15 test reports.
 
-- A caption Docling never read as text can't be found (22 dev, 9 test). The picture may then get the next figure's caption, usually as `pass_on`.
-- A caption that is plain text and doesn't start with "Figure N" isn't a candidate (2 dev, 8 test).
-- Each picture gets one block; only a bare "Figure 8.1" is joined with the block next to it. If the caption is two blocks, such as a figure line and the chart's title, one is missing
-  (1 dev, 11 test, those all in one report).
+- A caption Docling never read as text, cut off or merged with another one can't be found (32 dev, 35 test, 25 of those in one report). The picture may then get the next figure's caption. The [cascade](../cascade/README.md) can read some of them from the page.
+- A caption that doesn't start with "Figure N" often isn't a candidate (5 dev, 9 test).
+- Each picture gets one block; only a bare "Figure 8.1" is joined with the block next to it. If the caption is two blocks, such as a figure line and the chart's title, one is missing (1 dev, 11 test, those all in one report).
 - A short heading near a picture can be its title or just the next heading. All 32 that v2 used on dev were right (27 in one report), none of the 11 on test.
-- A nearer line can win over the right "Figure N" line, because the model doesn't look at the words: a chart's own title or a description under a photo (1 dev, 6 test). In a column of figures it
-  can be the caption of the figure above (8 dev, 3 test, none marked `pass_on`).
-- A caption on the unusual side of its picture can be lost (1 dev, 4 test). `usual_side` counts figure and photo captions together, so photos with the caption below suffer in a report that puts
-  figure captions above.
-- Only captions above or below a picture on the same page are considered: not beside it, not inside it (2 test), not on another page (6 dev, 1 test). A short caption over or under one picture of a
-  row doesn't reach the ones next to it (3 dev, 2 test).
+- The model doesn't look at the words, so a nearer line can win over the right one: a chart's own title or a description under a photo (1 dev, 7 test), or the caption of the figure next to it (8 dev, 2 test).
+- A caption can end up under the cutoff, for example on the unusual side of its picture (1 dev, 4 test). `usual_side` counts figure and photo captions together, so photos with the caption below suffer in a report that puts figure captions above.
+- Only captions above or below a picture on the same page are considered: not beside it, not inside it (2 test), not on another page (9 dev, 3 test). A figure's own line in a row can lose against the caption of the whole row (3 dev).
 - The candidate step relies on the words "Figure", "Photo", ... and on Docling's `caption` label. The five features don't use words (except that `usual_side` is only counted for "Figure N" blocks), but other languages haven't been tested.
 
 Results and what else was tried: [the write-up](../../docs/caption_correction.md).
@@ -135,7 +131,7 @@ The summary printed at the end gives the pictures given a caption, the pictures 
 
 ### Dev results (official)
 
-Scored with the scorer (`python -m src.benchmark captions`) on dev (35 docs, 2,107 scored pictures), 2026-11-30. Test was run once (dev 0.969, test 0.942; 02 is 0.920 on dev and 0.942 on test). Dev numbers are against the ground truth after the "own caption only" rule (2026-11-30); before it, v1 scored 0.968 and 02 0.918 on dev.
+Scored with the scorer (`python -m src.benchmark captions`) on dev (35 docs, 2,107 scored pictures), again on 2026-12-21 after the labels were checked ([the write-up](../../docs/caption_correction.md#the-labels-were-checked-again)). Test: v1 0.921.
 
 Each row: run the method into a folder, then score that folder.
 
@@ -146,24 +142,24 @@ python -m src.benchmark captions --split dev --stage 01_raw_docling --stage 02_p
 
 | Run | Flag | correct | wrong | missing | extra | correct_none | Acc |
 |---|---|---|---|---|---|---|---|
-| raw Docling | | 1774 | 50 | 235 | 17 | 31 | 0.857 |
-| **v1, full method** | (none) | **2001** | **26** | **32** | **8** | **40** | **0.969** |
-| no body-text filter | `--no-body-filter` | 2001 | 26 | 32 | 8 | 40 | 0.969 |
-| no side preference | `--no-side-pref` | 1995 | 27 | 37 | 8 | 40 | 0.966 |
-| no sure-first step | `--no-sure-first` | 2001 | 26 | 32 | 8 | 40 | 0.969 |
-| no shared group captions | `--no-share-groups` | 1979 | 19 | 61 | 0 | 48 | 0.962 |
-| no two-block join | `--no-join` | 1995 | 32 | 32 | 8 | 40 | 0.966 |
-| fallback: keep every input caption | `--fallback keep_all` | 2001 | 26 | 32 | 25 | 23 | 0.961 |
-| fallback: no caption | `--fallback none` | 1985 | 25 | 49 | 8 | 40 | 0.961 |
-| no table-caption exclusion | `--no-table-exclusion` | 1997 | 30 | 32 | 8 | 40 | 0.967 |
-| no short titles | `--no-short-titles` | 1969 | 40 | 50 | 8 | 40 | 0.953 |
-| notes count in the gap | `--no-skip-notes` | 1987 | 25 | 47 | 8 | 40 | 0.962 |
-| `caption` notes stay candidates | `--no-note-filter` | 2003 | 24 | 32 | 8 | 40 | 0.970 |
-| no header/footer filter | `--no-repeat-filter` | 2001 | 26 | 32 | 25 | 23 | 0.961 |
-| greedy instead of matching | `--assignment greedy` | 1999 | 26 | 34 | 8 | 40 | 0.968 |
-| experimental cross-page rule on | `--cross-page` | 2002 | 24 | 33 | 8 | 40 | 0.969 |
+| raw Docling | | 1763 | 61 | 246 | 17 | 20 | 0.846 |
+| **v1, full method** | (none) | **2000** | **35** | **35** | **0** | **37** | **0.967** |
+| no body-text filter | `--no-body-filter` | 1998 | 37 | 35 | 0 | 37 | 0.966 |
+| no side preference | `--no-side-pref` | 1992 | 38 | 40 | 0 | 37 | 0.963 |
+| no sure-first step | `--no-sure-first` | 2000 | 35 | 35 | 0 | 37 | 0.967 |
+| no shared group captions | `--no-share-groups` | 1970 | 28 | 72 | 0 | 37 | 0.953 |
+| no two-block join | `--no-join` | 1993 | 42 | 35 | 0 | 37 | 0.963 |
+| fallback: keep every input caption | `--fallback keep_all` | 2000 | 35 | 35 | 17 | 20 | 0.959 |
+| fallback: no caption | `--fallback none` | 1985 | 33 | 52 | 0 | 37 | 0.960 |
+| no table-caption exclusion | `--no-table-exclusion` | 1996 | 39 | 35 | 0 | 37 | 0.965 |
+| no short titles | `--no-short-titles` | 1968 | 49 | 53 | 0 | 37 | 0.952 |
+| notes count in the gap | `--no-skip-notes` | 1986 | 34 | 50 | 0 | 37 | 0.960 |
+| `caption` notes stay candidates | `--no-note-filter` | 2002 | 33 | 35 | 0 | 37 | 0.968 |
+| no header/footer filter | `--no-repeat-filter` | 2000 | 35 | 35 | 17 | 20 | 0.959 |
+| greedy instead of matching | `--assignment greedy` | 2000 | 33 | 37 | 0 | 37 | 0.967 |
+| experimental cross-page rule on | `--cross-page` | 2001 | 33 | 36 | 0 | 37 | 0.967 |
 
 Notes:
-- The body-text filter rejects 121 candidates on dev but changes only 7 pictures' captions, 2 of them scored (+1 / −1). Sure-first changes nothing: the matching step already picks the same pairs.
+- The body-text filter rejects 121 candidates on dev but gets only 2 more captions right. Sure-first changes nothing: the matching step already picks the same pairs.
 - Most of the short-title gain is from one doc (chart titles in a grid), so it may not carry over to test.
-- Remaining errors (full method): 22 ground-truth captions with a typed part (need OCR), 8 panels in one report where v1 links the group caption but the ground truth is the panel's own sub-caption ("own caption only"), 8 extras where a group caption is shared but the ground truth gives no caption, 6 captions on another page (5 in one report), and a few group captions more than 36 pt away.
+- Remaining errors (full method, 70): 32 captions that Docling never read, cut off or merged. The others are mostly panels with a line of their own, captions on another page, and captions more than 36 pt away.

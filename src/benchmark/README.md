@@ -150,9 +150,9 @@ The stages are listed in `STAGES` at the top of `combined.py`; a new stage only 
 
 It calls `figures.run`, `captions.run` and `tables.run` unchanged, so the numbers equal the separate runs. Table pairs without a decision are skipped (same as `--decided-only`). Output goes to `results/combined/`: the three benchmarks' own CSVs plus `combined_<split>_summary.csv` (one row per method and stage; a cell is empty when the number doesn't exist for that method). `n` is the number of reviewed pictures for figures, real figures for captions and decided pairs for tables. `--split all` is refused, because filtering v1 writes dev and test to different folders. Options: `--data`, `--splits`, `--gt` (annotations folder, for figures and captions only), `--out`.
 
-### Final results (2026-12-16)
+### Final results (2026-12-16, captions scored again on 2026-12-21)
 
-Test was run once per finished method, with everything chosen on dev (two exceptions, both second looks: the logo cutoff and the 13-feature table model). Dev numbers are
+Test was run once per finished method, with everything chosen on dev (two exceptions, both second looks: the logo cutoff and the 13-feature table model). Captions were scored again after [their labels were checked](../../docs/caption_correction.md#the-labels-were-checked-again). Dev numbers are
 leave-one-company-out and a little optimistic, because features and cutoffs were chosen on dev. `07_pipeline` is the final output: all three methods in a row.
 
 **Figure filtering** (false positive rate = real figures wrongly removed)
@@ -170,14 +170,14 @@ leave-one-company-out and a little optimistic, because features and cutoffs were
 
 | Split | Stage | Figures | Correct | Wrong | Missing | Extra | Rightly none | Accuracy |
 |---|---|---|---|---|---|---|---|---|
-| dev | `01_raw_docling` | 2,107 | 1,774 | 50 | 235 | 17 | 31 | 0.857 |
-| dev | `05_caption_v1` | 2,107 | 2,001 | 26 | 32 | 8 | 40 | 0.969 |
-| dev | `05_caption_v2` | 2,107 | 2,009 | 42 | 8 | 8 | 40 | 0.972 |
-| dev | `07_pipeline` | 2,107 | 2,009 | 42 | 8 | 8 | 40 | 0.972 |
-| test | `01_raw_docling` | 1,057 | 831 | 16 | 155 | 0 | 55 | 0.838 |
-| test | `05_caption_v1` | 1,057 | 942 | 16 | 44 | 1 | 54 | 0.942 |
-| test | `05_caption_v2` | 1,057 | 954 | 22 | 26 | 5 | 50 | 0.950 |
-| test | `07_pipeline` | 1,057 | 954 | 22 | 26 | 4 | 51 | 0.951 |
+| dev | `01_raw_docling` | 2,107 | 1,763 | 61 | 246 | 17 | 20 | 0.846 |
+| dev | `05_caption_v1` | 2,107 | 2,000 | 35 | 35 | 0 | 37 | 0.967 |
+| dev | `05_caption_v2` | 2,107 | 2,009 | 50 | 11 | 0 | 37 | 0.971 |
+| dev | `07_pipeline` | 2,107 | 2,009 | 50 | 11 | 0 | 37 | 0.971 |
+| test | `01_raw_docling` | 1,057 | 827 | 20 | 178 | 0 | 32 | 0.813 |
+| test | `05_caption_v1` | 1,057 | 941 | 18 | 66 | 0 | 32 | 0.921 |
+| test | `05_caption_v2` | 1,057 | 951 | 27 | 47 | 3 | 29 | 0.927 |
+| test | `07_pipeline` | 1,057 | 951 | 27 | 47 | 2 | 30 | 0.928 |
 
 **Table merging** (table pairs on consecutive pages; false positive rate = separate tables wrongly merged; chain accuracy = multi-page tables put together exactly)
 

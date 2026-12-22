@@ -127,7 +127,8 @@ class Run:
             if question is None:
                 return None
             page = pages.get(question.page) if any(tier.reads_pages for tier in self.tiers) else None
-            answer = self._decide(question, None if page is None else replace(question, image=show(page, question.box), on_page=True))
+            on_page = None if page is None else replace(question, image=show(page, question.box), on_page=True)
+            answer = self._decide(question, "none" if decision == "none" else "1", on_page)
             if answer is None:
                 return None
             if answer.label == ON_PAGE:
@@ -158,19 +159,21 @@ class Run:
             if pair["decision"] != "pass_on" and not TABLE_FROM <= pair["p_merge"] < TABLE_BELOW:
                 return None
             index = index or DocIndex(doc)  # only if there is a question
-            answer = self._decide(make_table_question(index, pair))
+            answer = self._decide(make_table_question(index, pair), "same" if pair["decision"] == "merge" else "different")
             return None if answer is None else answer.label == "same"
 
         return second_opinion
 
-    def _decide(self, question: AnyQuestion | None, on_page: CaptionQuestion | None = None) -> Answer | None:
+    def _decide(self, question: AnyQuestion | None, guess: str | None = None, on_page: CaptionQuestion | None = None) -> Answer | None:
         """The answer of the first tier that is sure enough. None: nobody is, or there is nothing to show them.
+        guess: the logistic regression's own answer. A tier that only confirms has to say the same, otherwise the next one is asked.
+        Pictures have none: there the unsure logistic regression leans to a kind of furniture but keeps the picture.
         on_page: the same question with the whole page, for the tiers that may read a caption from it."""
         if question is None:
             return None
         for tier in self.tiers:
             answer = self._answer(tier, on_page if on_page is not None and tier.reads_pages else question)
-            if answer is not None and answer.confidence >= tier.min_conf:
+            if answer is not None and answer.confidence >= tier.min_conf and (guess in (None, answer.label) or not tier.only_confirms):
                 self.counts[f"solved_{tier.name}"] += 1
                 return answer
         return None

@@ -8,8 +8,10 @@ The fitted model is saved as JSON and applied with numpy, like the other two met
 from __future__ import annotations
 
 import json
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 from pathlib import Path
 
 import numpy as np
@@ -66,6 +68,7 @@ def fit(rows: list[dict], features: list[str] | None = None, training_docs: list
     from sklearn.preprocessing import StandardScaler
 
     features = list(features or FEATURES)
+    rows = [r for r in rows if not r.get("unclear")] or rows
     x, y = matrix(rows, features), np.array([r["label"] for r in rows])
     scaler = StandardScaler().fit(x)
     if y.min() == y.max():  # only right or only wrong pairs to learn from (tiny data): the same answer for every pair
@@ -78,9 +81,17 @@ def fit(rows: list[dict], features: list[str] | None = None, training_docs: list
 # ---------- training data ----------
 
 
+def holds_part(block: str, typed: str) -> bool:
+    """Docling read a part of this typed caption, or merged it with another one: at least 80 % of the shorter text is one piece of
+    the longer one. Such a block is neither a right nor a wrong example, so the model doesn't learn from it."""
+    a, b = ("".join(c for c in unicodedata.normalize("NFKC", s).casefold() if c.isalnum()) for s in (block, typed))
+    shorter = min(len(a), len(b))
+    return shorter > 0 and SequenceMatcher(None, a, b, autojunk=False).find_longest_match(0, len(a), 0, len(b)).size >= 0.8 * shorter
+
+
 def load_rows(data_dir: Path, docs: list[str], stage: str = "01_raw_docling"):
     """Dev only: {doc: pair rows with a label}, {doc: {picture: true caption}}, {doc: content hash}.
-    label = 1 if the block is the picture's caption in the ground truth (03_manual_refined)."""
+    label = 1 if the block is the picture's caption in the ground truth (03_manual_refined). unclear = 1: see holds_part()."""
     files = json_files(data_dir / stage)
     rows: dict[str, list[dict]] = {}
     truth: dict[str, dict[str, GtCaption]] = {}
@@ -90,9 +101,11 @@ def load_rows(data_dir: Path, docs: list[str], stage: str = "01_raw_docling"):
         truth[d] = gt[d].captions if d in gt else {}
         doc = json.loads(files[d].read_text())
         rows[d], hashes[d] = doc_rows(d, doc), content_hash(doc)
+        texts = {t["self_ref"]: t["text"] for t in doc["texts"]}
         for r in rows[d]:
             true = truth[d].get(r["picture"])
             r["label"] = int(bool(true and true.refs) and r["refs"].split() == true.refs)
+            r["unclear"] = int(bool(true and true.typed) and holds_part(" ".join(texts[x] for x in r["refs"].split()), true.typed))
     return rows, truth, hashes
 
 

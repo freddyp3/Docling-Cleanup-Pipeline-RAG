@@ -20,7 +20,7 @@ python -m src.workers recover                    # after a crash, or if Redis lo
 python -m src.workers retry ID                   # a failed document again
 ```
 
-Every worker must be able to read the files at the path they were enqueued from. If a model of the [cascade](../cascade/README.md) is switched on in `.env`, the workers use it: both are off by default.
+Every worker must be able to read the files at the path they were enqueued from. If a model of the [cascade](../cascade/README.md) is switched on in `.env`, the workers use it: the local one is on by default.
 
 ## What happens when something breaks
 

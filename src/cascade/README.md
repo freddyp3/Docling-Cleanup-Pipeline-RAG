@@ -1,13 +1,13 @@
 # Cascade
 
-Every step of the pipeline is a logistic regression. When one isn't sure, the cascade asks Claude. How it got here, with the scores: [docs/cascade_improvements.md](../../docs/cascade_improvements.md).
+Every step of the pipeline is a logistic regression. When one isn't sure, the cascade asks a small local vision model (VLM), and then Claude. How it got here, with the scores: [docs/cascade_improvements.md](../../docs/cascade_improvements.md).
 
 ```
 logistic regression  -- sure --------------------------------> done
    | not sure
    v
-small local VLM (Ollama)  -- confidence >= VLM_MIN_CONF -----> done      optional, off by default
-   | not sure, or no answer
+small local VLM (Ollama)  -- confidence >= VLM_MIN_CONF -----> done      captions, tables: only if it agrees with the logistic regression
+   | not sure, no answer, or it disagrees
    v
 frontier model (Anthropic API)  -- >= FRONTIER_MIN_CONF -----> done
    | not sure, no answer, or switched off
@@ -23,7 +23,7 @@ the result without a cascade
 
 ## Run
 
-Copy `.env.example` to `.env` and fill in what you use (all options: `src/config.py`). For Claude, set `FRONTIER_ENABLED=true` and `ANTHROPIC_API_KEY`. For the local model, set `VLM_ENABLED=true` and run `ollama pull qwen2.5vl:3b`.
+Copy `.env.example` to `.env` and fill in what you use (all options: `src/config.py`). For the local VLM, run `ollama pull qwen2.5vl:3b`. For Claude, set `FRONTIER_ENABLED=true` and `ANTHROPIC_API_KEY`.
 
 ```bash
 python -m src.pipeline --file report.json --out report_clean.json --cascade
@@ -52,7 +52,8 @@ python -m src.pipeline --file report.json --pdf report.pdf --cascade
 ## Rules
 
 - **No model failure changes the result or stops a document.** A timeout, a broken answer or an unknown label counts as "no answer", and the next tier is asked.
-- **Both models are off by default.** Claude (`FRONTIER_ENABLED`), because it costs money and leaves the machine; the local model (`VLM_ENABLED`), because it was sure and wrong too often. Without either, `--cascade` stops with a message.
+- **The local VLM only confirms** captions and tables: it is often sure and wrong, so if it says something else than the logistic regression, Claude decides. Without Claude, nothing changes then. Pictures it decides alone if it's sure.
+- **Claude is off by default** (`FRONTIER_ENABLED`), because it costs money and leaves the machine. The local VLM is on. With both off, `--cascade` stops with a message.
 - **Claude sees parts of the reports.** The cascade sends pictures, captions, table rows and, for captions, whole pages to Anthropic.
 - A model that can't be reached is skipped for the rest of the document, in all steps, after 3 failures in a row, one with a wrong key or name after the first.
 - The workers and the benchmark save every answer at once, so a question isn't paid for twice. After a crash, only the question that was open at that moment is asked again. Failures aren't saved.
@@ -60,7 +61,7 @@ python -m src.pipeline --file report.json --pdf report.pdf --cascade
 
 ## How it's tested
 
-With made-up documents and fake models that answer right, wrong, late, broken or not at all. On the 35 dev reports, with a simulated Claude, it brings the mistakes from 90 to 53. The real API and the test reports haven't been scored.
+With made-up documents and fake models that answer right, wrong, late, broken or not at all. With the real local VLM and a simulated Claude, it brings the mistakes from 93 to 67 on the 35 dev reports, and from 104 to 81 on the 15 test reports. The real API hasn't been scored.
 
 ## Code
 

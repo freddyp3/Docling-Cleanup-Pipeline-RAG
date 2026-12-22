@@ -16,6 +16,7 @@ from src.cascade.cascade import CAPTION_BELOW, CAPTION_FROM, TABLE_BELOW, TABLE_
 from src.cascade.frontier import FrontierTier
 from src.cascade.question import CaptionIndex, Misconfigured, Unreachable, make_caption_question, make_prompt, make_table_question
 from src.cascade.types import MAX_CANDIDATES, Answer, CaptionQuestion, Question, TableQuestion, TierError
+from src.cascade.vlm import VlmTier
 from src.config import Settings
 from src.merging.features import DocIndex, doc_rows
 from src.merging.model import predict
@@ -69,6 +70,35 @@ def test_each_step_asks_its_own_question(trained):
     vlm = FakeTier(lambda q: ("none", 0.9) if isinstance(q, Question) else TierError("no answer"))
     ask(all_unsure(trained), vlm)
     assert [type(q) for q in vlm.questions] == [Question] * 7 + [CaptionQuestion] + [TableQuestion] * 2
+
+
+def confirming(*replies) -> FakeTier:
+    vlm = FakeTier(*replies)
+    vlm.only_confirms = True
+    return vlm
+
+
+@pytest.mark.parametrize("step, label, frontier_asked", [
+    ("captions", "1", 0), ("captions", "none", 1),  # the logistic regression gives the map its block
+    ("tables", "different", 0), ("tables", "same", 2),  # and leaves the unsure tables apart
+    ("figures", "logo", 0), ("figures", "none", 0),  # it has no answer of its own for an unsure picture
+])  # fmt: skip
+def test_the_local_model_decides_unless_it_contradicts_the_logistic_regression(trained, step, label, frontier_asked):
+    vlm, frontier = confirming((label, 0.9)), FakeTier(TierError("no answer"), name="frontier")
+    ask(replace(trained, **{step: getattr(all_unsure(trained), step)}), vlm, frontier)
+    kind = {"figures": Question, "captions": CaptionQuestion, "tables": TableQuestion}[step]  # other steps can have a question too
+    asked = [sum(isinstance(q, kind) for q in tier.questions) for tier in (vlm, frontier)]
+    assert asked[0] > 0 and asked[1] == frontier_asked
+
+
+def test_a_local_model_alone_that_disagrees_changes_nothing(unsure_captions, unsure_tables):
+    for models, label in ((unsure_captions, "none"), (unsure_tables, "same")):
+        out, summary = ask(models, confirming((label, 1.0)))
+        assert out == clean(report(), models)[0] and summary["solved_vlm"] == 0 < summary["asked_vlm"]
+
+
+def test_only_the_local_model_just_confirms():
+    assert VlmTier.only_confirms is True and FrontierTier.only_confirms is False
 
 
 # ---------- captions ----------

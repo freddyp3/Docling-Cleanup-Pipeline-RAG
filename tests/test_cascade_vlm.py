@@ -298,7 +298,8 @@ def test_without_the_logger_setting_httpx_would_log_the_password(caplog):
 def test_from_settings_builds_only_the_vlm_tier():
     cascade = Cascade.from_settings(Settings(vlm_enabled=True, vlm_url="http://127.0.0.1:1"))
     assert [type(t) for t in cascade.tiers] == [VlmTier]
-    assert Cascade.from_settings(Settings()).tiers == []  # off unless switched on
+    assert [type(t) for t in Cascade.from_settings(Settings()).tiers] == [VlmTier]  # on by default
+    assert Cascade.from_settings(Settings(vlm_enabled=False)).tiers == []
 
 
 def test_the_vlm_tier_needs_neither_anthropic_nor_the_other_packages():
@@ -365,7 +366,8 @@ def numbers(printed: str, what: str) -> tuple[int, ...]:
 
 def test_end_to_end_with_a_vlm(pipeline, capsys):
     """All three steps ask. Logos on pages 1 to 3 are removed, the map kept, the logos on pages 4 to 6 are left unsure (confidence
-    too low). The map gets the second block as its caption. The drill holes are one table, the assays another."""
+    too low). For the map's caption and the drill holes it says something else than the logistic regression, so it doesn't decide:
+    both are as without a cascade."""
     map_image = base64.b64encode(question().image).decode()
 
     def answer(r: Request) -> tuple:
@@ -387,10 +389,9 @@ def test_end_to_end_with_a_vlm(pipeline, capsys):
     assert [p["content_layer"] for p in doc["pictures"]] == ["furniture"] * 3 + ["body"] * 4
     assert "3 of 7 removed: 0 page headers / footers, 3 logos" in printed and "not sure, so kept: 3 (page 4, 5, 6)" in printed
     asked, solved, failed = numbers(printed, "local model")
-    assert (asked, solved, failed) == (len(server.requests), 7, 0) == (10, 7, 0)
-    assert doc["pictures"][6]["captions"] == [{"$ref": "#/texts/3"}]
-    assert [[p["page_no"] for p in t["prov"]] for t in doc["tables"]] == [[1], [2], [4, 5], [6]]
-    assert numbers(printed, "given, but not sure") == (0,) and numbers(printed, "not sure, so left apart") == (0,)
+    assert (asked, solved, failed) == (len(server.requests), 5, 0) == (10, 5, 0)
+    assert doc["pictures"][6]["captions"] == [{"$ref": "#/texts/0"}]
+    assert [[p["page_no"] for p in t["prov"]] for t in doc["tables"]] == [[1], [2], [4], [5], [6]]
     assert numbers(printed, "frontier model") == (0, 0, 0) and numbers(printed, "answers remembered from before") == (0,)
     assert all(SECRET_NAME.encode() not in r.raw and b"Secret" not in r.raw for r in server.requests)
 

@@ -115,6 +115,7 @@ class Tier(Protocol):
     model: str
     min_conf: float
     reads_pages: bool  # may read a caption from the image of the page
+    only_confirms: bool  # decides only if it agrees with the logistic regression, otherwise the next tier is asked
 
     def ask(self, question: AnyQuestion) -> Answer:
         """Raises TierError, and nothing else, if there is no usable answer."""

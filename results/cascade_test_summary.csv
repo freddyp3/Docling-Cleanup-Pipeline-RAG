@@ -1,0 +1,4 @@
+version,figures_removed_by_mistake,furniture_left_in,captions_correct,captions_wrong,captions_missing,captions_extra,captions_correct_none,caption_accuracy,table_joins_right,table_joins_wrong,table_joins_missed,table_f1,cut_tables_exact,cut_tables
+logistic regression alone,6,13,951,27,47,2,30,0.9281,738,8,1,0.9939,211,213
+Claude only,6,3,958,21,46,0,32,0.9366,738,2,1,0.9980,211,213
+"local VLM has to agree with the logistic regression, then Claude (final)",6,4,957,19,49,0,32,0.9357,738,2,1,0.9980,211,213

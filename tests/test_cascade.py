@@ -132,6 +132,7 @@ class FakeTier:
     def __init__(self, *replies, name: str = "vlm", model: str = "small", min_conf: float = 0.8):
         self.name, self.model, self.min_conf = name, model, min_conf
         self.reads_pages = name == "frontier"
+        self.only_confirms = False  # each test of that rule switches it on
         self.replies, self.questions = list(replies), []
 
     def ask(self, question: Question) -> Answer:

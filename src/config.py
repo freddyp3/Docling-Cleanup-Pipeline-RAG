@@ -22,15 +22,14 @@ class Settings:
     database_url: str | None = field(default=None, repr=False)
     redis_url: str | None = field(default=None, repr=False)
 
-    # Cascade, optional first tier: a small vision model on this machine, served by Ollama. Off, because on the dev reports it
-    # was sure and wrong too often, and then Claude is never asked (docs/cascade_improvements.md).
-    vlm_enabled: bool = False
+    # Cascade, tier 2: a small vision model on this machine, served by Ollama.
+    vlm_enabled: bool = True
     vlm_url: str = field(default="http://localhost:11434", repr=False)
     vlm_model: str = "qwen2.5vl:3b"
     vlm_timeout_s: float = 60.0
     vlm_min_conf: float = 0.8  # below this, the question goes on to the frontier model
 
-    # Cascade: a frontier model. Off unless switched on, because it sends pictures and text from the reports to another company.
+    # Cascade, tier 3: a frontier model. Off unless switched on, because it sends pictures and text from the reports to another company.
     frontier_enabled: bool = False
     frontier_model: str = "claude-opus-5-5"
     frontier_timeout_s: float = 120.0

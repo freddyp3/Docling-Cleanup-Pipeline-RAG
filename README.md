@@ -6,10 +6,10 @@ Repairs what [Docling](https://github.com/docling-project/docling) gets wrong in
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.png">
-  <img alt="Docling reports go through a Redis job queue to parallel Celery workers, which filter figures, link captions and merge tables with logistic regression, ask Claude if unsure, and store the result in PostgreSQL" src="docs/images/architecture.png">
+  <img alt="Docling reports go through a Redis job queue to parallel Celery workers, which filter figures, link captions and merge tables with logistic regression, ask a local VLM and then Claude if unsure, and store the result in PostgreSQL" src="docs/images/architecture.png">
 </picture>
 
-- **Small models first.** Logistic regressions need about a second per report on a CPU. Only unsure cases go to Claude, about 5 per report.
+- **Small models first.** Logistic regressions need about a second per report on a CPU. Only unsure cases, about 5 per report, go to a local VLM and then to Claude.
 - **Measured** on 15 reports from companies the models never saw.
 - **Survives crashes.** Tests kill workers at every step, wipe Redis and stop PostgreSQL: no document is lost or stored twice.
 
@@ -30,13 +30,13 @@ On the 15 test reports.
 |---|---|
 | Real figures removed by mistake (of 1,057) | **6 (0.6 %)** |
 | Logos, headers and other furniture left in (of 4,770) | 13 |
-| Figures with the right caption (of 1,057) | **1,005 (95.1 %)** |
+| Figures with the right caption (of 1,057) | **981 (92.8 %)** |
 | Cut tables put back together exactly (of 213) | **211** |
 | Separate tables joined by mistake (of 377 pairs) | 8 (2.1 %) |
 
-Raw Docling gets 83.8 % of the captions right. Most tables are easy cases. Scores are without Claude. Details: the write-ups below.
+Raw Docling gets 81.3 % of the captions right. Most tables are easy cases. Scores are for the logistic regressions alone. Details: the write-ups below.
 
-On the 35 development reports, asking Claude about unsure cases brings the mistakes of all three steps from 90 to 53. Claude was simulated for that: [how the cascade was improved, and what didn't work](docs/cascade_improvements.md).
+The cascade (local VLM, then Claude) brings the mistakes of all three steps on these reports from 104 to 81. Claude was simulated for that: [how the cascade was improved, and what didn't work](docs/cascade_improvements.md).
 
 ## How it works
 
@@ -48,7 +48,7 @@ On the 35 development reports, asking Claude about unsure cases brings the mista
 
 Optional, set up in `.env` (copy [.env.example](.env.example)):
 
-- **[Cascade](src/cascade/README.md)**: `--cascade` asks Claude when any of the three steps is unsure. With `--pdf report.pdf`, Claude also reads captions that Docling missed.
+- **[Cascade](src/cascade/README.md)**: `--cascade` asks a local VLM when any of the three steps is unsure, then Claude if you switch it on. With `--pdf report.pdf`, Claude also reads captions that Docling missed.
 - **[Workers](src/workers/README.md)**: many documents at once, with Celery, Redis and PostgreSQL.
 
 ```bash
@@ -63,7 +63,7 @@ python -m src.workers enqueue FOLDER
 python -m pytest
 ```
 
-1,081 tests, on [made-up reports](tests/synthetic.py) and with fake vision models, so no data or API key is needed. Storage and worker tests start their own PostgreSQL and Redis, and are skipped if those aren't installed.
+1,096 tests, on [made-up reports](tests/synthetic.py) and with fake vision models, so no data or API key is needed. Storage and worker tests start their own PostgreSQL and Redis, and are skipped if those aren't installed.
 
 ## Repository
 

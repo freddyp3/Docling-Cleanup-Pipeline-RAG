@@ -44,7 +44,7 @@ The page numbers are where a person should look. With `--cascade`, [stronger mod
 
 ## What was measured (dev, 35 reports, models that never saw the report's company)
 
-Each method scores the same in the pipeline as on its own: 1 of 2,107 real figures removed by mistake, caption accuracy 0.972, table merging F1 0.980.
+Each method scores the same in the pipeline as on its own: 1 of 2,107 real figures removed by mistake, caption accuracy 0.971, table merging F1 0.980.
 
 1. **Table merging gets another input than it was trained on**: our own filtered and corrected document instead of `02_post_processed`. No decision changed. For 12 of the 1,086 scored pairs the probability moved, by less than 0.1.
 2. **Tables of contents are recognised by Docling's own label** (`document_index`), because a new document has no reviewed list of them. The score stays the same. The reviewed list also leaves out lists of abbreviations, and the label doesn't, so the pipeline joins 60 more pairs, all inside such lists. By eye, 58 of them continue the same list and 2 join two lists that follow each other.
