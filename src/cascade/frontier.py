@@ -15,7 +15,7 @@ import anthropic
 import httpx2  # the SDK's HTTP library (a dependency of anthropic 1.x): its InvalidURL is no AnthropicError
 from anthropic.types.beta import BetaMessage
 
-from .question import Misconfigured, Unreachable, make_prompt, parse_answer
+from .question import Misconfigured, Unreachable, make_prompt, parse_answer, parse_reading
 from .types import Answer, AnyQuestion, TierError
 
 if TYPE_CHECKING:
@@ -49,6 +49,7 @@ UNREACHABLE = (
 
 class FrontierTier:
     name = "frontier"
+    reads_pages = True
 
     def __init__(self, settings: Settings) -> None:
         self.model = settings.frontier_model
@@ -95,9 +96,12 @@ class FrontierTier:
             raise Misconfigured("ANTHROPIC_API_KEY has a character that can't be sent") from None
         except (ValueError, RecursionError):  # a 200 whose body isn't JSON, or is nested too deep
             raise TierError("the frontier model's response is not JSON") from None
-        label, confidence = parse_answer(_text(response), prompt.labels)
+        if prompt.reads:
+            label, confidence, read = parse_reading(_text(response), prompt.labels)
+        else:
+            (label, confidence), read = parse_answer(_text(response), prompt.labels), ""
         model = getattr(response, "model", None)
-        return Answer(label, confidence, self.name, model if isinstance(model, str) and 0 < len(model) <= 100 else self.model)
+        return Answer(label, confidence, self.name, model if isinstance(model, str) and 0 < len(model) <= 100 else self.model, read)
 
     def _make_client(self) -> anthropic.Anthropic:
         """The SDK reads ANTHROPIC_BASE_URL here: a value that isn't an address (a port such as "abc", a leading tab, "http://[::1")

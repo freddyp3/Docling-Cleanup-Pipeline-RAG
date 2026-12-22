@@ -8,9 +8,11 @@ from typing import Protocol
 from src.filtering.model import LABELS  # the four kinds of furniture, and "none" for a real figure
 
 MAX_CANDIDATES = 12  # text blocks that a caption question offers
+ON_PAGE = "on_page"  # the caption is printed on the page, but in none of the blocks
+READ_LABELS = ("read", "none")
 CAPTION_LABELS = (*(str(n) for n in range(1, MAX_CANDIDATES + 1)), "none")  # the number of a candidate, or no caption
 TABLE_LABELS = ("same", "different")
-ALL_LABELS = {*LABELS, *CAPTION_LABELS, *TABLE_LABELS}
+ALL_LABELS = {*LABELS, *CAPTION_LABELS, *TABLE_LABELS, ON_PAGE, *READ_LABELS}
 Box = tuple[float, float, float, float]  # left, top, right, bottom: fractions of the page, from its top left
 
 
@@ -50,6 +52,16 @@ class CaptionQuestion:
     box: Box
     candidates: tuple[Candidate, ...]  # the most likely one first, at most MAX_CANDIDATES
     others: tuple[tuple[int, Box], ...] = ()  # page and place of the other figures that these blocks could belong to
+    on_page: bool = False  # the image is the whole page with the figure outlined, and the caption may be read from it
+
+
+@dataclass(frozen=True)
+class ReadQuestion:
+    """Caption correction: the second reading of a caption that Docling didn't read. It doesn't say what the first one was."""
+
+    ref: str
+    page: int
+    image: bytes  # PNG: the figure, outlined, and what is around it
 
 
 @dataclass(frozen=True)
@@ -76,7 +88,7 @@ class TableQuestion:
     image: None = None
 
 
-AnyQuestion = Question | CaptionQuestion | TableQuestion
+AnyQuestion = Question | CaptionQuestion | ReadQuestion | TableQuestion
 
 
 @dataclass(frozen=True)
@@ -85,6 +97,7 @@ class Answer:
     confidence: float  # 0 to 1, as the model says it
     tier: str  # "vlm" or "frontier"
     model: str
+    text: str = ""  # the caption, if the model read it from the page
 
     def __post_init__(self) -> None:
         if self.label not in ALL_LABELS:
@@ -101,6 +114,7 @@ class Tier(Protocol):
     name: str
     model: str
     min_conf: float
+    reads_pages: bool  # may read a caption from the image of the page
 
     def ask(self, question: AnyQuestion) -> Answer:
         """Raises TierError, and nothing else, if there is no usable answer."""

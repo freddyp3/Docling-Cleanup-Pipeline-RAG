@@ -1,14 +1,15 @@
 """CLI for the end-to-end pipeline: figure filtering -> caption correction -> table merging.
 
 python -m src.pipeline --file report.json [--out report_clean.json]   # any raw Docling JSON
+python -m src.pipeline --file report.json --pdf report.pdf --cascade   # Claude also reads captions that Docling missed
 python -m src.pipeline --split dev|test [--out DIR]                   # the benchmark documents -> <data>/07_pipeline/
 
 --file and --split test use the trained models in models/. --split dev trains its own, so that every document is cleaned by
 models that never saw its company.
 Options for --split: --data DIR (default benchmark_data), --splits FILE (default splits.json).
 
---cascade (with --file or --split) also asks a small local vision model, and then a frontier model if that is switched on,
-about everything that the three logistic regressions aren't sure about. It needs the settings in src/config.py. Without it, no
+--cascade (with --file or --split) also asks Claude, and a small local vision model before it if that is switched on, about
+everything that the three logistic regressions aren't sure about. It needs the settings in src/config.py. Without it, no
 setting is read.
 """
 
@@ -46,11 +47,11 @@ def read_document(path: Path) -> dict:
     return doc
 
 
-def clean_file(path: Path, out: Path, models: Models, cascade: Cascade | None = None) -> dict:
+def clean_file(path: Path, out: Path, models: Models, cascade: Cascade | None = None, pdf: Path | None = None) -> dict:
     """Read, clean and write one document (same formatting as Docling's own JSON), and print what was done."""
     start = time.perf_counter()
     doc = read_document(path)
-    cleaned, summary = clean(doc, models, cascade) if cascade is not None else clean(doc, models)
+    cleaned, summary = clean(doc, models, cascade, pdf) if cascade is not None else clean(doc, models)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(cleaned, indent=2), encoding="utf-8")
     print(f"{path.name}: {summary['pages']} pages, {time.perf_counter() - start:.1f} s\n{report(summary)}")
@@ -67,15 +68,17 @@ def report(s: dict, show_pages: bool = True) -> str:
         return f"{len(pages)} (page {where})" if pages and show_pages else str(len(pages))
 
     removed = {name: s[f"removed_{kind}"] for kind, name in KINDS.items()}
-    cascade = []
+    cascade, read = [], []
     if "asked_vlm" in s:
         cascade = [f"{name}: asked {s[f'asked_{t}']}, solved {s[f'solved_{t}']}, failed {s[f'failed_{t}']}" for t, name in TIERS.items()]
+        read = [f"            read from the page by the frontier model, please check: {count(s['read_captions'])}"]
         cascade.append(f"answers remembered from before: {s['remembered']}")
     return "\n".join([
         f"  Pictures: {sum(removed.values())} of {s['pictures']} removed: " + ", ".join(f"{n} {name}" for name, n in removed.items()),
         f"            not sure, so kept: {count(s['unsure_pictures'])}",
         f"  Captions: {s['captions_changed']} changed",
         f"            given, but not sure: {count(s['unsure_captions'])}",
+        *read,
         f"  Tables:   {s['tables']} before, {s['tables_after']} after: {s['pieces_joined']} pieces joined into {s['joined_tables']}",
         f"            not sure, so left apart: {count(s['unsure_tables'])}",
         f"            joined, but the pieces have different column counts: {count(s['uneven_tables'])}",
@@ -92,9 +95,9 @@ def clean_split(data: Path, splits: Path, split: str, out: Path, cascade: Cascad
         models_of = company_models(data, docs)
     else:
         models_of = dict.fromkeys(docs, Models.load())
-    summaries = []
+    summaries, pdfs = [], data / "00_source_pdfs"
     for d in docs:
-        summaries.append(clean_file(files[d], out / files[d].name, models_of[d], cascade))
+        summaries.append(clean_file(files[d], out / files[d].name, models_of[d], cascade, pdfs / f"{d}.pdf" if (pdfs / f"{d}.pdf").is_file() else None))
         gc.collect()
     total = {k: sum((s[k] for s in summaries), type(v)()) for k, v in summaries[0].items()}
     print(f"\nAll {len(docs)} documents, {total['pages']} pages -> {out}\n{report(total, show_pages=False)}")
@@ -120,13 +123,18 @@ def main() -> None:
     ap.add_argument("--data", type=Path, default=REPO / "benchmark_data")
     ap.add_argument("--splits", type=Path, default=REPO / "splits.json")
     ap.add_argument("--cascade", action="store_true", help="ask other models about everything that is unsure (see src/config.py)")
+    ap.add_argument("--pdf", type=Path, help="with --file and --cascade: the report, to read captions that Docling missed (needs pdftoppm)")
     a = ap.parse_args()
+    if a.pdf and not (a.file and a.cascade):
+        ap.error("--pdf needs --file and --cascade")
+    if a.pdf and not a.pdf.is_file():
+        ap.error(f"file not found: {a.pdf}")
     if a.split:
         return clean_split(a.data, a.splits, a.split, a.out or a.data / "07_pipeline", load_cascade() if a.cascade else None)
     out = a.out or a.file.with_name(f"{a.file.stem}_clean.json")
     if out.resolve() == a.file.resolve():
         ap.error("--out would overwrite the input")
-    clean_file(a.file, out, Models.load(), load_cascade() if a.cascade else None)
+    clean_file(a.file, out, Models.load(), load_cascade() if a.cascade else None, a.pdf)
     print(f"-> {out}")
 
 

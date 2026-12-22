@@ -1,6 +1,6 @@
 """The three steps in order: figure filtering -> caption correction -> table merging.
 
-clean() reads nothing but the document and the trained models it is given: no labels, no PDF, no other documents. With a
+clean() reads nothing but the document and the trained models it is given: no labels, no other documents. With a
 cascade, every step also asks other models about what its logistic regression isn't sure about.
 """
 
@@ -42,15 +42,16 @@ class Models:
         return cls(*[step.Model.load(f) for step, f in zip(steps, files)])
 
 
-def clean(doc: dict, models: Models, cascade: Cascade | None = None) -> tuple[dict, dict]:
+def clean(doc: dict, models: Models, cascade: Cascade | None = None, pdf: Path | None = None) -> tuple[dict, dict]:
     """The cleaned copy of a DoclingDocument, and a summary: counts, and the pages a person should look at.
 
-    With a cascade, the summary also says what each of its tiers did.
+    With a cascade, the summary also says what each of its tiers did. pdf: only used by the cascade, to read captions that
+    Docling missed, if the JSON has no page images.
     """
     # 1. Figure filtering. Pictures that are already furniture (from an earlier run) are left as they are.
     done = {p["self_ref"] for p in doc["pictures"] if p.get("content_layer") == "furniture"}
     pictures = [p for p in predict(models.figures, doc_rows("", doc, {}, models.figures.keywords)) if p["ref"] not in done]
-    run = cascade.start() if cascade is not None else None
+    run = cascade.start(pdf) if cascade is not None else None
     if run:
         pictures = run.figures(doc, pictures)
     removed = [p for p in pictures if p["rule"] == "remove"]
@@ -81,5 +82,5 @@ def clean(doc: dict, models: Models, cascade: Cascade | None = None) -> tuple[di
         "joined_tables": len(chains),
         "unsure_tables": [p["page_a"] for p in pairs if p["decision"] == "pass_on"],
         "uneven_tables": [tables[chain[0]]["prov"][0]["page_no"] for chain in uneven],
-        **(run.counts if run else {}),
+        **({"read_captions": [c["page"] for c in captions if c["decision"] == "read"], **run.counts} if run else {}),
     }

@@ -11,12 +11,24 @@ import json
 import logging
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from src.merging.features import DocIndex
 
-from .question import CaptionIndex, Misconfigured, Unreachable, make_caption_question, make_prompt, make_question, make_table_question
-from .types import Answer, AnswerStore, AnyQuestion, Tier, TierError
+from .pages import Pages, show
+from .question import (
+    CaptionIndex,
+    Misconfigured,
+    Unreachable,
+    make_caption_question,
+    make_prompt,
+    make_question,
+    make_table_question,
+    same_text,
+)
+from .types import ON_PAGE, Answer, AnswerStore, AnyQuestion, CaptionQuestion, ReadQuestion, Tier, TierError
 
 if TYPE_CHECKING:
     from src.config import Settings
@@ -25,6 +37,7 @@ if TYPE_CHECKING:
 # a bit further out. Chosen on dev: docs/cascade_improvements.md
 CAPTION_FROM, CAPTION_BELOW = 0.1, 0.8  # probability of the best block. Below: "no caption" is nearly always right, Claude would add one.
 TABLE_FROM, TABLE_BELOW = 0.2, 0.9  # probability that it is one table
+READ_MIN_CONF = 0.8  # for a caption read from the page: higher than for a choice, because it adds text to the document
 
 GIVE_UP_AFTER = 3  # times in a row that a tier's server couldn't be reached
 COUNTS = ("asked_vlm", "asked_frontier", "solved_vlm", "solved_frontier", "failed_vlm", "failed_frontier", "remembered")
@@ -65,9 +78,10 @@ class Cascade:
             tiers.append(FrontierTier(settings))
         return cls(tiers, answers)
 
-    def start(self) -> Run:
-        """For one document: its three steps share the counts, and a tier that can't be reached is given up for all of them."""
-        return Run(self)
+    def start(self, pdf: Path | None = None) -> Run:
+        """For one document: its three steps share the counts, and a tier that can't be reached is given up for all of them.
+        pdf: for page images, if the JSON has none."""
+        return Run(self, pdf)
 
     def resolve(self, doc: dict, predictions: list[dict]) -> tuple[list[dict], Counter]:
         """Only the pictures: Run.figures and its counts."""
@@ -79,7 +93,8 @@ class Run:
     """The cascade on one document. counts has COUNTS, over all steps: "asked" are calls to a model (also failed ones),
     "remembered" are answers from the store, "solved" are cases that this tier decided, with a new or a remembered answer."""
 
-    def __init__(self, cascade: Cascade) -> None:
+    def __init__(self, cascade: Cascade, pdf: Path | None = None) -> None:
+        self._pdf = pdf
         self.tiers, self.answers = cascade.tiers, cascade.answers
         self.counts = Counter(dict.fromkeys(COUNTS, 0))
         self._unreachable = Counter()  # per tier: times in a row. Only for this document, the next one tries again.
@@ -98,23 +113,41 @@ class Run:
             out.append(prediction)
         return out
 
-    def captions(self, doc: dict) -> Callable[[dict, str, list[tuple[float, list[str]]]], list[str] | None]:
-        """The second_opinion for src.captioning.model.correct on this document."""
-
+    def captions(self, doc: dict) -> Callable[[dict, str, list[tuple[float, list[str]]]], list[str] | str | None]:
+        """The second_opinion for src.captioning.model.correct on this document. A str is a caption read from the page."""
         index: CaptionIndex | None = None
+        pages = Pages(doc, self._pdf)
 
-        def second_opinion(picture: dict, decision: str, blocks: list[tuple[float, list[str]]]) -> list[str] | None:
+        def second_opinion(picture: dict, decision: str, blocks: list[tuple[float, list[str]]]) -> list[str] | str | None:
             nonlocal index
             if decision != "pass_on" and not (blocks and CAPTION_FROM <= blocks[0][0] < CAPTION_BELOW):
                 return None
             index = index or CaptionIndex(doc)  # only if there is a question
             question = make_caption_question(index, picture, blocks)
-            answer = self._decide(question)
+            if question is None:
+                return None
+            page = pages.get(question.page) if any(tier.reads_pages for tier in self.tiers) else None
+            answer = self._decide(question, None if page is None else replace(question, image=show(page, question.box), on_page=True))
             if answer is None:
                 return None
+            if answer.label == ON_PAGE:
+                return self._confirm(question, answer, show(page, question.box, close_up=True))
             return [] if answer.label == "none" else list(question.candidates[int(answer.label) - 1].refs)
 
         return second_opinion
+
+    def _confirm(self, question: CaptionQuestion, first: Answer, close_up: bytes) -> list[str] | str | None:
+        """The caption that was read from the page. It has to be read twice, the second time from another image and without the
+        first answer, and both have to be the same. Otherwise None: the result is as without a cascade."""
+        for candidate in question.candidates:  # Docling did read it
+            if same_text(candidate.text, first.text):
+                return list(candidate.refs)
+        if first.confidence < READ_MIN_CONF:
+            return None
+        tier = next(tier for tier in self.tiers if tier.name == first.tier)
+        second = self._answer(tier, ReadQuestion(question.ref, question.page, close_up))
+        agree = second is not None and second.confidence >= READ_MIN_CONF and same_text(first.text, second.text)
+        return second.text if agree else None
 
     def tables(self, doc: dict) -> Callable[[dict], bool | None]:
         """The second_opinion for src.merging.apply.merge_doc on this document."""
@@ -130,12 +163,13 @@ class Run:
 
         return second_opinion
 
-    def _decide(self, question: AnyQuestion | None) -> Answer | None:
-        """The answer of the first tier that is sure enough. None: nobody is, or there is nothing to show them."""
+    def _decide(self, question: AnyQuestion | None, on_page: CaptionQuestion | None = None) -> Answer | None:
+        """The answer of the first tier that is sure enough. None: nobody is, or there is nothing to show them.
+        on_page: the same question with the whole page, for the tiers that may read a caption from it."""
         if question is None:
             return None
         for tier in self.tiers:
-            answer = self._answer(tier, question)
+            answer = self._answer(tier, on_page if on_page is not None and tier.reads_pages else question)
             if answer is not None and answer.confidence >= tier.min_conf:
                 self.counts[f"solved_{tier.name}"] += 1
                 return answer

@@ -113,13 +113,28 @@ def best_blocks(rows: list[dict], probs: np.ndarray) -> dict[str, tuple[float, d
     return best
 
 
-def correct(doc: dict, model: Model, name: str = "",
-            second_opinion: Callable[[dict, str, list[tuple[float, list[str]]]], list[str] | None] | None = None) -> tuple[dict, list[dict]]:
-    """The corrected copy of a DoclingDocument (only caption links change), and one prediction per picture.
+def add_caption(doc: dict, picture: dict, text: str) -> tuple[dict, str]:
+    """A copy of doc with a new text block at the end of `texts`, and its ref. If the page already got this text for another
+    picture, it is the same block. Docling didn't read it, so `orig` is empty, and its place is that of the picture."""
+    page = picture["prov"][0]["page_no"]
+    for t in reversed(doc["texts"]):
+        if not t.get("orig") and t.get("text") == text and t.get("prov") and t["prov"][0]["page_no"] == page:
+            return doc, t["self_ref"]
+    ref = f"#/texts/{len(doc['texts'])}"
+    prov = {**picture["prov"][0], "charspan": [0, len(text)]}
+    new = {"self_ref": ref, "parent": {"$ref": "#/body"}, "children": [], "content_layer": "body", "label": "caption",
+           "prov": [prov], "orig": "", "text": text}  # fmt: skip
+    body = {**doc["body"], "children": [*doc["body"].get("children", []), {"$ref": ref}]}
+    return {**doc, "texts": [*doc["texts"], new], "body": body}, ref
 
-    decision: caption, pass_on (caption given, but the model is unsure), none, or not_a_figure (furniture, running header / footer).
+
+def correct(doc: dict, model: Model, name: str = "",
+            second_opinion: Callable[[dict, str, list[tuple[float, list[str]]]], list[str] | str | None] | None = None) -> tuple[dict, list[dict]]:
+    """The corrected copy of a DoclingDocument (only caption links change, and captions that second_opinion read are added), and one prediction per picture.
+
+    decision: caption, pass_on (caption given, but the model is unsure), read (by second_opinion), none, or not_a_figure (furniture, running header / footer).
     second_opinion: called for every picture that can have a caption, with the decision and (probability, text refs) of its blocks,
-    the most likely one first. Returns the refs of the caption, [] for no caption, or None to leave the decision as it is."""
+    the most likely one first. Returns the refs of the caption, [] for no caption, a text that is on the page but in no block, or None to leave the decision as it is."""
     rows = doc_rows(name, doc)
     probs = model.proba(rows) if rows else np.zeros(0)
     best = best_blocks(rows, probs)
@@ -134,7 +149,12 @@ def correct(doc: dict, model: Model, name: str = "",
         if decision != "not_a_figure" and second_opinion is not None:
             blocks = sorted(((float(q), r["refs"].split()) for r, q in zip(rows, probs) if r["picture"] == ref), key=lambda b: -b[0])
             if (answer := second_opinion(pic, decision, blocks)) is not None:
-                given, decision = answer, "caption" if answer else "none"
+                if isinstance(answer, str):
+                    doc, ref_read = add_caption(doc, pic, answer)
+                    texts[ref_read] = answer
+                    given, decision = [ref_read], "read"
+                else:
+                    given, decision = answer, "caption" if answer else "none"
         captions[ref] = given
         predictions.append({
             "doc": name, "page": pic["prov"][0]["page_no"] if pic.get("prov") else "", "picture": ref, "decision": decision,

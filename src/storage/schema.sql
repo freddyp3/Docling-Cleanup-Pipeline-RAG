@@ -76,3 +76,5 @@ CREATE TABLE IF NOT EXISTS model_answers (
     confidence double precision NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now()
 );
+-- A caption that the model read from the page. Added later, so not in the statement above.
+ALTER TABLE model_answers ADD COLUMN IF NOT EXISTS text text NOT NULL DEFAULT '';

@@ -131,6 +131,7 @@ class FakeTier:
 
     def __init__(self, *replies, name: str = "vlm", model: str = "small", min_conf: float = 0.8):
         self.name, self.model, self.min_conf = name, model, min_conf
+        self.reads_pages = name == "frontier"
         self.replies, self.questions = list(replies), []
 
     def ask(self, question: Question) -> Answer:
@@ -501,7 +502,7 @@ def all_unsure(models: Models) -> Models:
 
 
 def without_counts(summary: dict) -> dict:
-    return {k: v for k, v in summary.items() if k not in COUNTS}
+    return {k: v for k, v in summary.items() if k not in (*COUNTS, "read_captions")}
 
 
 def test_everything_fails_and_the_document_is_as_without_a_cascade(unsure):

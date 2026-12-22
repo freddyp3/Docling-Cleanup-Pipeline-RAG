@@ -36,6 +36,7 @@ class VlmTier:
     """The URL is kept private: it never shows in repr() or in an error."""
 
     name = "vlm"
+    reads_pages = False  # a small model invents text too easily
 
     def __init__(self, settings: Settings) -> None:
         self.model = settings.vlm_model

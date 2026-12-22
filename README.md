@@ -36,7 +36,7 @@ On the 15 test reports.
 
 Raw Docling gets 83.8 % of the captions right. Most tables are easy cases. Scores are without Claude. Details: the write-ups below.
 
-On the 35 development reports, asking Claude about unsure cases brings the mistakes of all three steps from 90 to 67. Claude was simulated for that: [how the cascade was improved, and what didn't work](docs/cascade_improvements.md).
+On the 35 development reports, asking Claude about unsure cases brings the mistakes of all three steps from 90 to 53. Claude was simulated for that: [how the cascade was improved, and what didn't work](docs/cascade_improvements.md).
 
 ## How it works
 
@@ -48,7 +48,7 @@ On the 35 development reports, asking Claude about unsure cases brings the mista
 
 Optional, set up in `.env` (copy [.env.example](.env.example)):
 
-- **[Cascade](src/cascade/README.md)**: `--cascade` asks Claude when any of the three steps is unsure. A local vision model can go first.
+- **[Cascade](src/cascade/README.md)**: `--cascade` asks Claude when any of the three steps is unsure. With `--pdf report.pdf`, Claude also reads captions that Docling missed.
 - **[Workers](src/workers/README.md)**: many documents at once, with Celery, Redis and PostgreSQL.
 
 ```bash
@@ -63,7 +63,7 @@ python -m src.workers enqueue FOLDER
 python -m pytest
 ```
 
-1,043 tests, on [made-up reports](tests/synthetic.py) and with fake vision models, so no data or API key is needed. Storage and worker tests start their own PostgreSQL and Redis, and are skipped if those aren't installed.
+1,081 tests, on [made-up reports](tests/synthetic.py) and with fake vision models, so no data or API key is needed. Storage and worker tests start their own PostgreSQL and Redis, and are skipped if those aren't installed.
 
 ## Repository
 

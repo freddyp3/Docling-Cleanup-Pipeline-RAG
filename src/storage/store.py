@@ -292,13 +292,13 @@ class PostgresAnswers:
 
     @plain_errors
     def get(self, key: str) -> Answer | None:
-        row = self.conn.execute("SELECT label, confidence, tier, model FROM model_answers WHERE key = %s", (key,)).fetchone()
+        row = self.conn.execute("SELECT label, confidence, tier, model, text FROM model_answers WHERE key = %s", (key,)).fetchone()
         return None if row is None else Answer(*row)
 
     @plain_errors
     def put(self, key: str, answer: Answer) -> None:
         """The first answer for a key stays: the same key means the same question."""
         self.conn.execute(
-            "INSERT INTO model_answers (key, tier, model, label, confidence) VALUES (%s, %s, %s, %s, %s) ON CONFLICT (key) DO NOTHING",
-            (key, answer.tier, answer.model, answer.label, answer.confidence),
+            "INSERT INTO model_answers (key, tier, model, label, confidence, text) VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (key) DO NOTHING",
+            (key, answer.tier, answer.model, answer.label, answer.confidence, rows.strip(answer.text)),
         )
