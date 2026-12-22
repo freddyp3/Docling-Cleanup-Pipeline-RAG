@@ -6,7 +6,7 @@ Repairs what [Docling](https://github.com/docling-project/docling) gets wrong in
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.png">
-  <img alt="Docling reports go through a Redis job queue to parallel Celery workers, which filter figures, link captions and merge tables with logistic regression, ask a local VLM and then Claude if unsure, and store the result in PostgreSQL" src="docs/images/architecture.png">
+  <img alt="Docling reports go through a Redis job queue to parallel Celery workers, which filter figures, link captions and merge tables with logistic regression, ask a local VLM and then a frontier model if unsure, and store the result in PostgreSQL" src="docs/images/architecture.png">
 </picture>
 
 - **Small models first.** Logistic regressions need about a second per report on a CPU. Only unsure cases, about 5 per report, go to a local VLM and then to Claude.
