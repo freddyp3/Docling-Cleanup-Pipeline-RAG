@@ -1,0 +1,24 @@
+/* Blue accent for the architecture diagram, dark. The kit's dark theme with other accent colours. */
+:root{
+  --accent:#3c80ee;
+  --bg:#0d1117;
+  --card:#1a212c;
+  --border:#2d3645;
+  --line:#3a4557;
+  --ink:#edf1f8;
+  --ink-2:#a3aec2;
+  --muted:#5d6980;
+  --boundary:#56627a;
+  --external:#131922;
+  --external-border:#3a4557;
+  --dim-fill:#141a23;
+  --dim-mark:#39445a;
+  --shadow:#000000;
+  --accent-soft:#1f4f9e;
+  --accent-bg:#101c33;
+  --accent-text:#8db8ff;
+  --accent-ink:#bfd7ff;
+  --tile-border:#22395f;
+  --icon-dark:#94a3b8;     /* the one icon too dark for a dark card */
+  --fail:#fb7185;
+}

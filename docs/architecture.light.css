@@ -1,0 +1,9 @@
+/* Blue accent for the architecture diagram, light. Overrides the diagram kit's default theme. */
+:root{
+  --accent:#0565ff;
+  --accent-soft:#8db8ff;
+  --accent-bg:#eef4ff;
+  --accent-text:#0450cc;
+  --accent-ink:#0a3f99;
+  --tile-border:#d6e4ff;
+}
