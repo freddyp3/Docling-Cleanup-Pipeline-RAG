@@ -36,20 +36,20 @@ If a worker dies, its document goes back in the queue and continues from its las
 
 ## Results
 
-Measured on 15 reports (4,207 pages) from companies that aren't in the training data.
+Measured on 15 reports (4,207 pages) from companies that aren't in the training data ([setup](docs/cascade_improvements.md))
 
 | | |
 |---|---|
 | **Figure filtering** (5,827 pictures) | |
-| Precision / recall | 99.9 % / 99.7 % |
-| F1 | 0.998 |
+| Precision / recall | 99.9 % / 99.9 % |
+| F1 | 0.999 |
 | False positive rate (real figures removed) | 0.6 % |
 | **Caption correction** (1,057 figures) | |
-| Accuracy | 92.8 % |
+| Accuracy | 93.7 % |
 | **Table merging** (1,116 table pairs) | |
-| Precision / recall | 98.9 % / 99.9 % |
-| F1 | 0.994 |
-| False positive rate (separate tables joined) | 2.1 % |
+| Precision / recall | 99.7 % / 99.9 % |
+| F1 | 0.998 |
+| False positive rate (separate tables joined) | 0.5 % |
 | Split tables put back together exactly | 211 of 213 |
 | **Speed** | 4,207 pages in 29 s on a laptop CPU |
 
