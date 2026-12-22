@@ -36,7 +36,7 @@ If a worker dies, its document goes back in the queue and continues from its las
 
 ## Results
 
-Measured on 15 reports (4,207 pages) from companies that aren't in the training data, without the optional Claude step.
+Measured on 15 reports (4,207 pages) from companies that aren't in the training data.
 
 | | |
 |---|---|
