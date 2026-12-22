@@ -298,8 +298,7 @@ def test_without_the_logger_setting_httpx_would_log_the_password(caplog):
 def test_from_settings_builds_only_the_vlm_tier():
     cascade = Cascade.from_settings(Settings(vlm_enabled=True, vlm_url="http://127.0.0.1:1"))
     assert [type(t) for t in cascade.tiers] == [VlmTier]
-    assert [type(t) for t in Cascade.from_settings(Settings()).tiers] == [VlmTier]  # on by default
-    assert Cascade.from_settings(Settings(vlm_enabled=False)).tiers == []
+    assert Cascade.from_settings(Settings()).tiers == []  # off unless switched on
 
 
 def test_the_vlm_tier_needs_neither_anthropic_nor_the_other_packages():

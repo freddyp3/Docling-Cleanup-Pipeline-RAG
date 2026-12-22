@@ -1,24 +1,24 @@
 # Improving the cascade
 
-How the second opinion for unsure cases went from almost no effect to 28 % fewer mistakes, and what didn't work.
+How the second opinion for unsure cases went from almost no effect to 37 % fewer mistakes on dev and 24 % fewer on test, and what didn't work.
 
 Words used here: **dev** is the 35 reports the pipeline was built on. Every report is scored by models that never saw its company. **Test** is 15 reports from other companies. The **local VLM** is Qwen2.5-VL 3B, a small vision model that runs on the same machine. **Claude** was simulated for these numbers, see [How it was measured](#how-it-was-measured).
 
 ## Result
 
-An unsure case goes from the logistic regression to the local VLM, and then to Claude. Mistakes:
+An unsure case goes from the logistic regression to Claude. Mistakes:
 
-| | Dev: logistic regression alone | Dev: with the cascade | Test: logistic regression alone | Test: with the cascade |
+| | Dev: logistic regression alone | Dev: with Claude | Test: logistic regression alone | Test: with Claude |
 |---|---|---|---|---|
-| Furniture left in (logos, headers and so on) | 7 | 3 | 13 | 4 |
+| Furniture left in (logos, headers and so on) | 7 | 1 | 13 | 3 |
 | Real figures removed | 1 | 1 | 6 | 6 |
-| Captions wrong, missing or too many | 61 | 43 | 76 | 68 |
-| Tables joined wrongly, or not joined | 24 | 20 | 9 | 3 |
-| **Total** | **93** | **67** | **104** | **81** |
+| Captions wrong, missing or too many | 61 | 41 | 76 | 67 |
+| Tables joined wrongly, or not joined | 24 | 16 | 9 | 3 |
+| **Total** | **93** | **59** | **104** | **79** |
 
-Out of 2,107 real figures, 4,466 pieces of furniture and 1,086 pairs of tables on dev, and 1,057, 4,770 and 1,116 on test. Caption accuracy goes from 97.1 % to 98.0 % on dev, and from 92.8 % to 93.6 % on test. No caption that was right before is wrong now.
+Out of 2,107 real figures, 4,466 pieces of furniture and 1,086 pairs of tables on dev, and 1,057, 4,770 and 1,116 on test. Caption accuracy goes from 97.1 % to 98.1 % on dev, and from 92.8 % to 93.7 % on test. No caption that was right before is wrong now.
 
-The local VLM is asked about 5 cases per report. It settles 23 of 180 on dev and 22 of 84 on test, so Claude isn't needed for those.
+That takes about 5 questions per report. To cut costs, the local VLM can go first (`VLM_ENABLED=true`): it settles 23 of 180 cases on dev and 22 of 84 on test, so Claude isn't needed for those. The totals are then 67 on dev and 81 on test.
 
 ## Where it started
 
@@ -59,10 +59,10 @@ So it was mostly the model: it answers "none" to every caption question and "dif
 | Role of the local VLM | Mistakes | Cases that go to Claude |
 |---|---|---|
 | Decides whenever it's sure | 201 | 4 of 180 |
-| **Has to agree with the logistic regression** (final) | **67** | **157 of 180** |
-| Left out | 59 | all |
+| Has to agree with the logistic regression | 67 | 157 of 180 |
+| **Left out** (the default) | **59** | all |
 
-Leaving it out gives 8 mistakes fewer on dev and 2 fewer on test. It stays in as the tier that costs nothing and keeps the data on the machine, and a better local model only needs another `VLM_MODEL`.
+Leaving it out gives 8 mistakes fewer on dev and 2 fewer on test, so that is the default. With a better local model, set by `VLM_MODEL`, that can change.
 
 **Claude reads captions that Docling missed.** Many of the caption mistakes are captions that Docling never read as text, so no choice between blocks can fix them. Now Claude gets the whole page with the figure outlined, and may answer that the caption is on the page but in none of the blocks. That adds text to a document, so there are rules:
 
@@ -75,8 +75,8 @@ On dev, 9 captions were read, and all 9 are what the reviewers typed. On test, n
 
 ## What is left
 
-- **Captions that Docling never read:** 23 of the 43 caption mistakes on dev, 35 of 68 on test. For most of those (14 and 31), nobody is asked: the logistic regression is sure of another block, or has no block at all near the figure. On test, 25 are in one report.
-- **Other captions:** in 17 of the other 20 on dev and 27 of 33 on test, the logistic regression is sure and wrong.
+- **Captions that Docling never read:** 23 of the 41 caption mistakes on dev, 35 of 67 on test. For most of those (14 and 31), nobody is asked: the logistic regression is sure of another block, or has no block at all near the figure. On test, 25 are in one report.
+- **Other captions:** in 17 of the other 18 on dev and 27 of 32 on test, the logistic regression is sure and wrong.
 
 ## How it was measured
 

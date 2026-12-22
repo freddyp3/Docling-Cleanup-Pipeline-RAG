@@ -27,7 +27,7 @@ python -m src.benchmark figures --split dev
 Scores `01_raw_docling` and `02_post_processed` by default. To add your method's output (a folder of DoclingDocument JSONs, one per doc):
 
 ```bash
-python -m src.benchmark figures --split dev --stage 01_raw_docling --stage 02_post_processed --stage /path/to/my_method
+python -m src.benchmark figures --split dev --stage 01_raw_docling --stage /path/to/my_method
 ```
 
 Options:
@@ -71,7 +71,7 @@ python -m src.benchmark captions --split dev
 Same options and defaults as `figures` (`--split`, `--stage DIR` repeatable, `--data`, `--splits`, `--gt`, `--out`). To add your method's output:
 
 ```bash
-python -m src.benchmark captions --split dev --stage 01_raw_docling --stage 02_post_processed --stage /path/to/my_method
+python -m src.benchmark captions --split dev --stage 01_raw_docling --stage /path/to/my_method
 ```
 
 ### What counts as what
@@ -124,7 +124,7 @@ Same options as `figures`; ground truth in `03_manual_refined/tables/<doc>.json`
 - `--decided-only`: undecided pairs count neither way, and chains touching them are left out.
 - Output: `tables_<split>_summary.csv`, `tables_<split>_by_doc.csv`, `tables_<split>_by_pair.csv` (gold pairs as tp / fn, plus fp).
 
-Table merging v1 (`src/merging`, ; 13 features), `--stage 06_merge_v1`: dev (leave-one-company-out) P 0.980 / R 0.980 / F1 0.980, chain accuracy 0.929; test P 0.989 / R 0.999 / F1 0.994, chain accuracy 0.991.
+Table merging v1 (`src/merging`, 13 features), `--stage 06_merge_v1`: dev (leave-one-company-out) P 0.980 / R 0.980 / F1 0.980, chain accuracy 0.929; test P 0.989 / R 0.999 / F1 0.994, chain accuracy 0.991.
 
 ## Dev / test split
 
@@ -150,7 +150,7 @@ The stages are listed in `STAGES` at the top of `combined.py`; a new stage only 
 
 It calls `figures.run`, `captions.run` and `tables.run` unchanged, so the numbers equal the separate runs. Table pairs without a decision are skipped (same as `--decided-only`). Output goes to `results/combined/`: the three benchmarks' own CSVs plus `combined_<split>_summary.csv` (one row per method and stage; a cell is empty when the number doesn't exist for that method). `n` is the number of reviewed pictures for figures, real figures for captions and decided pairs for tables. `--split all` is refused, because filtering v1 writes dev and test to different folders. Options: `--data`, `--splits`, `--gt` (annotations folder, for figures and captions only), `--out`.
 
-### Final results (2026-12-16, captions scored again on 2026-12-21)
+### Results
 
 Test was run once per finished method, with everything chosen on dev (two exceptions, both second looks: the logo cutoff and the 13-feature table model). Captions were scored again after [their labels were checked](../../docs/caption_correction.md#the-labels-were-checked-again). Dev numbers are
 leave-one-company-out and a little optimistic, because features and cutoffs were chosen on dev. `07_pipeline` is the final output: all three methods in a row.

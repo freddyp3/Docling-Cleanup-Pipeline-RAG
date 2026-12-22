@@ -18,7 +18,7 @@ python -m src.filtering errors --stage 04_filter_v1 --split dev --out errors_dev
 python -m src.filtering tune --split dev                          # threshold sweep -> <data>/features/tuning/
 python -m src.filtering ablate --split dev                        # feature ablation -> <data>/features/ablation/
 python -m src.filtering cutoffs --stage 04_filter_v1 --split dev --out cutoffs_dev.csv   # cutoff vs false positive rate
-python -m src.benchmark figures --split dev --stage 01_raw_docling --stage 02_post_processed --stage 04_filter_v1
+python -m src.benchmark figures --split dev --stage 01_raw_docling --stage 04_filter_v1
 ```
 
 | Subcommand | What it does |
@@ -51,14 +51,14 @@ Dev cross-validation numbers are optimistic: the pair cutoffs, feature lists and
 
 1. **Remove** as `top` if `p_top >= min_conf[top]` and either `p_top - p_second >= margin[top]` or `p_second >= min_conf[second]` (both top categories are confident it's furniture). So a category's `min_conf` also counts when it's the runner-up.
 2. Else **keep** if `p_top < keep_below` (a confident `none`).
-3. Else **pass_on**: kept in body for now (the benchmark counts it as kept), marked so it can be found later.
+3. Else **pass_on**: kept in body (the benchmark counts it as kept), marked so it can be found later.
 
 All thresholds are set in one place, `THRESHOLDS` in `model.py`, and copied into the model JSON. v1's values:
 
 | Category | `min_conf` | `margin` |
 |---|---|---|
 | header_footer | 0.3 | 0.1 |
-| logo | 0.8 (0.5 until 2026-12-16) | 0.1 |
+| logo | 0.8 | 0.1 |
 | other | 0.5 | 0.2 |
 | decorative | 0.3 | 0.2 |
 
@@ -66,7 +66,7 @@ All thresholds are set in one place, `THRESHOLDS` in `model.py`, and copied into
 
 **How they were chosen:** starting from 0.5 / 0.2 / 0.5 everywhere, `tune` swept each category's (`min_conf`, `margin`) on the dev leave-one-group-out probabilities with the others fixed. v1 takes each category's best setting for overall removal F1 (objective a), combined; ties went to the setting closest to the starting values. The alternative objective, mean per-category F1, was not used.
 
-**Changed on 2026-12-16:** the logo `min_conf`, from 0.5 to 0.8 (same features, same weights). Losing a real figure is worse than keeping a logo, and 8 of the 9 real figures v1 removed on dev were called `logo`. v1 now keeps a few more pieces of furniture, mostly small company logos in page headers and footers, to lose fewer real figures:
+**Why logos have a higher cutoff:** the logo `min_conf` went from 0.5 to 0.8 (same features, same weights). Losing a real figure is worse than keeping a logo, and 8 of the 9 real figures v1 removed on dev were called `logo`. v1 now keeps a few more pieces of furniture, mostly small company logos in page headers and footers, to lose fewer real figures:
 
 | Split | Logo `min_conf` | Real figures removed (FP) | Furniture kept (FN) | False positive rate | Recall | F1 |
 |---|---|---|---|---|---|---|

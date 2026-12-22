@@ -8,7 +8,7 @@ python -m src.pipeline --split dev|test [--out DIR]                   # the benc
 models that never saw its company.
 Options for --split: --data DIR (default benchmark_data), --splits FILE (default splits.json).
 
---cascade (with --file or --split) also asks a small local vision model, and then Claude if that is switched on, about
+--cascade (with --file or --split) also asks Claude, and a small local vision model before it if that is switched on, about
 everything that the three logistic regressions aren't sure about. It needs the settings in src/config.py. Without it, no
 setting is read.
 """

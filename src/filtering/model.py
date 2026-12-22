@@ -50,8 +50,7 @@ MODEL_FEATURES: dict[str, list[str]] = {
 # Decision thresholds: the one place to set them; copied into the model JSON.
 # Frozen v1: the `tune` setting with the best overall removal F1 on dev out-of-fold (objective a),
 # each category's best (min_conf, margin) combined. Starting values were 0.5 / 0.2 / 0.5 everywhere.
-# 2026-12-16: logo min_conf raised from 0.5 to 0.8, the only change since the freeze (same features, same weights).
-# Losing a real figure is worse than keeping a logo, and 8 of the 9 real figures removed on dev were called logo.
+# logo is higher (0.8 instead of 0.5): losing a real figure is worse than keeping a logo, and 8 of the 9 real figures removed on dev with 0.5 were called logo.
 # On dev out-of-fold it removes 1 real figure instead of 9 and misses 7 pieces of furniture instead of 1.
 THRESHOLDS = {
     "min_conf": {"header_footer": 0.3, "logo": 0.8, "other": 0.5, "decorative": 0.3},  # the top category's probability must reach this ...

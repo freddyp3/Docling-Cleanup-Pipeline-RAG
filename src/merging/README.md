@@ -13,7 +13,7 @@ python -m src.merging train --split dev         # final model, fitted on all of 
 python -m src.merging run --split dev           # leave-one-company-out predictions -> <data>/06_merge_v1/
 python -m src.merging run --split test          # final model on test -> <data>/06_merge_v1/
 python -m src.merging view --split dev --only-different-columns --out view.html    # before / after, side by side
-python -m src.benchmark tables --split dev --decided-only --stage 02_post_processed --stage 06_merge_v1
+python -m src.benchmark tables --split dev --decided-only --stage 06_merge_v1
 ```
 
 | Subcommand | What it does |

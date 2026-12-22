@@ -4,8 +4,8 @@ v1, the rules:
 python -m src.captioning rules --split dev|test|all [--input 01_raw_docling] [--out 05_caption_v1]
   Ablation switches (each turns one rule off): --no-body-filter --no-side-pref --no-sure-first
   --no-share-groups --no-join --no-table-exclusion --no-short-titles --no-skip-notes --no-note-filter
-  --no-repeat-filter --assignment greedy --fallback keep_all|none. --cross-page turns on an
-  experimental rule (off by default). --identity writes the input captions back unchanged (round-trip check).
+  --no-repeat-filter --assignment greedy --fallback keep_all|none. --cross-page also looks
+  for a caption on the page before or after (off by default). --identity writes the input captions back unchanged (round-trip check).
 
 v2, the model:
 python -m src.captioning features --split dev        # pair table -> <data>/features/captions_dev_pairs.csv
@@ -120,7 +120,7 @@ def add_rules_args(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--assignment", choices=["matching", "greedy"], default=Options.assignment)
     ap.add_argument("--fallback", choices=["keep", "keep_all", "none"], default=Options.fallback)
     ap.add_argument("--cross-page", action="store_true",
-                    help="experimental: link a caption at the end of a page to the picture at the top of the next page")
+                    help="link a caption at the end of a page to the picture at the top of the next page")
     ap.add_argument("--identity", action="store_true", help="write the input captions back unchanged")
 
 

@@ -17,7 +17,7 @@ From the repo root, in the conda env `docling-cleanup`:
 python -m src.captioning features --split dev      # the pair table -> <data>/features/captions_dev_pairs.csv
 python -m src.captioning compare  --split dev      # models, features and cutoffs compared -> results/captions_v2/
 python -m src.captioning run      --split dev      # corrected documents -> <data>/05_caption_v2/
-python -m src.benchmark captions  --split dev --stage 01_raw_docling --stage 02_post_processed --stage 05_caption_v1 --stage 05_caption_v2
+python -m src.benchmark captions  --split dev --stage 01_raw_docling --stage 05_caption_v1 --stage 05_caption_v2
 ```
 
 `run` also takes `--split test`, `--input` (default `01_raw_docling`; the figure filter's output works too) and `--out`. On dev, each company is predicted by a model trained on the other companies. On test, one model trained on all of dev is used. Both save that final model to `models/caption_v2.json` in the repo (`--model` changes it; with another `--data` folder it goes to `<data>/models/`).
@@ -85,7 +85,7 @@ From the repo root, in the conda env `docling-cleanup`:
 
 ```bash
 python -m src.captioning rules --split dev
-python -m src.benchmark captions --split dev --stage 01_raw_docling --stage 02_post_processed --stage 05_caption_v1
+python -m src.benchmark captions --split dev --stage 01_raw_docling --stage 05_caption_v1
 ```
 
 | Option | Default | |
@@ -98,7 +98,7 @@ python -m src.benchmark captions --split dev --stage 01_raw_docling --stage 02_p
 | `--max-gap` | `36` | Max vertical gap between picture and caption, in points |
 | `--fallback` | `keep` | Picture with no candidate: `keep` its input caption unless that block is a running header/footer, `keep_all`, or `none` |
 | `--identity` | off | Write the input captions back unchanged (round-trip check) |
-| `--cross-page` | off | **Experimental.** Link a "Figure N" caption that is the last body block of its page to the first picture of the next page (and the mirror case). Not part of v1 |
+| `--cross-page` | off | Link a "Figure N" caption that is the last body block of its page to the first picture of the next page (and the mirror case). Hardly changes the score on dev |
 
 Ablation switches, each turns one rule off: `--no-body-filter`, `--no-side-pref`, `--no-sure-first`, `--no-share-groups`, `--no-join`, `--no-table-exclusion`, `--no-short-titles`, `--no-skip-notes`, `--no-note-filter`, `--no-repeat-filter`, `--assignment greedy`.
 
@@ -131,13 +131,13 @@ The summary printed at the end gives the pictures given a caption, the pictures 
 
 ### Dev results (official)
 
-Scored with the scorer (`python -m src.benchmark captions`) on dev (35 docs, 2,107 scored pictures), again on 2026-12-21 after the labels were checked ([the write-up](../../docs/caption_correction.md#the-labels-were-checked-again)). Test: v1 0.921.
+Scored with the scorer (`python -m src.benchmark captions`) on dev (35 docs, 2,107 scored pictures), with the [checked labels](../../docs/caption_correction.md#the-labels-were-checked-again). Test: 0.921.
 
 Each row: run the method into a folder, then score that folder.
 
 ```bash
 python -m src.captioning rules --split dev --out /tmp/cap_run [FLAG]
-python -m src.benchmark captions --split dev --stage 01_raw_docling --stage 02_post_processed --stage /tmp/cap_run
+python -m src.benchmark captions --split dev --stage 01_raw_docling --stage /tmp/cap_run
 ```
 
 | Run | Flag | correct | wrong | missing | extra | correct_none | Acc |
@@ -157,7 +157,7 @@ python -m src.benchmark captions --split dev --stage 01_raw_docling --stage 02_p
 | `caption` notes stay candidates | `--no-note-filter` | 2002 | 33 | 35 | 0 | 37 | 0.968 |
 | no header/footer filter | `--no-repeat-filter` | 2000 | 35 | 35 | 17 | 20 | 0.959 |
 | greedy instead of matching | `--assignment greedy` | 2000 | 33 | 37 | 0 | 37 | 0.967 |
-| experimental cross-page rule on | `--cross-page` | 2001 | 33 | 36 | 0 | 37 | 0.967 |
+| cross-page rule on | `--cross-page` | 2001 | 33 | 36 | 0 | 37 | 0.967 |
 
 Notes:
 - The body-text filter rejects 121 candidates on dev but gets only 2 more captions right. Sure-first changes nothing: the matching step already picks the same pairs.

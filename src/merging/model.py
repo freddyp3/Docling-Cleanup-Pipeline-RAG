@@ -2,7 +2,7 @@
 
 Decision: p = model probability of merge.
   p >= merge_min               -> merge
-  keep_below <= p < merge_min  -> pass_on (not merged, marked; D11)
+  keep_below <= p < merge_min  -> pass_on (not merged, marked)
   p < keep_below               -> separate
 The fitted model is saved as JSON (no pickle) and applied with numpy. Dev is scored with leave-one-company-out
 cross-validation.
