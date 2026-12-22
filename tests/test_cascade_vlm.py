@@ -296,9 +296,9 @@ def test_without_the_logger_setting_httpx_would_log_the_password(caplog):
 
 
 def test_from_settings_builds_only_the_vlm_tier():
-    cascade = Cascade.from_settings(Settings(vlm_url="http://127.0.0.1:1"))
+    cascade = Cascade.from_settings(Settings(vlm_enabled=True, vlm_url="http://127.0.0.1:1"))
     assert [type(t) for t in cascade.tiers] == [VlmTier]
-    assert Cascade.from_settings(Settings(vlm_enabled=False)).tiers == []
+    assert Cascade.from_settings(Settings()).tiers == []  # off unless switched on
 
 
 def test_the_vlm_tier_needs_neither_anthropic_nor_the_other_packages():
@@ -311,7 +311,7 @@ def test_the_vlm_tier_needs_neither_anthropic_nor_the_other_packages():
         "sys.meta_path.insert(0, Block())\n"
         "from src.cascade.cascade import Cascade\n"
         "from src.config import Settings\n"
-        "c = Cascade.from_settings(Settings(vlm_url='http://127.0.0.1:1', frontier_enabled=False))\n"
+        "c = Cascade.from_settings(Settings(vlm_enabled=True, vlm_url='http://127.0.0.1:1', frontier_enabled=False))\n"
         "print([type(t).__name__ for t in c.tiers])\n"
     )
     res = subprocess.run([sys.executable, "-c", code], cwd=REPO, capture_output=True, text=True, check=False, timeout=60)
@@ -383,7 +383,7 @@ def test_end_to_end_with_a_vlm(pipeline, capsys):
         return 200, ollama('{"label": "logo", "confidence": 0.9}' if page <= 3 else '{"label": "logo", "confidence": 0.4}')
 
     with fake_server(answer) as server:
-        printed, doc = pipeline(Settings(vlm_url=server.url, vlm_timeout_s=5.0), capsys)
+        printed, doc = pipeline(Settings(vlm_enabled=True, vlm_url=server.url, vlm_timeout_s=5.0), capsys)
     assert [p["content_layer"] for p in doc["pictures"]] == ["furniture"] * 3 + ["body"] * 4
     assert "3 of 7 removed: 0 page headers / footers, 3 logos" in printed and "not sure, so kept: 3 (page 4, 5, 6)" in printed
     asked, solved, failed = numbers(printed, "local model")
@@ -398,7 +398,7 @@ def test_end_to_end_with_a_vlm(pipeline, capsys):
 def test_end_to_end_with_a_server_that_hangs(pipeline, capsys):
     plain_printed, plain = pipeline(None, capsys)
     with fake_server(lambda r: (200, ollama(), 60)) as server:
-        printed, doc = pipeline(Settings(vlm_url=server.url, vlm_timeout_s=0.3), capsys)  # returns: exit code 0
+        printed, doc = pipeline(Settings(vlm_enabled=True, vlm_url=server.url, vlm_timeout_s=0.3), capsys)  # returns: exit code 0
     assert len(server.requests) == 3
     assert doc == plain
     assert numbers(printed, "local model") == (3, 0, 3) and "local model" not in plain_printed
@@ -409,5 +409,5 @@ def test_end_to_end_with_a_server_that_hangs(pipeline, capsys):
 
 def test_end_to_end_without_a_server(pipeline, capsys):
     _, plain = pipeline(None, capsys)
-    printed, doc = pipeline(Settings(vlm_url=f"http://127.0.0.1:{free_port()}"), capsys)
+    printed, doc = pipeline(Settings(vlm_enabled=True, vlm_url=f"http://127.0.0.1:{free_port()}"), capsys)
     assert doc == plain and numbers(printed, "local model") == (3, 0, 3)

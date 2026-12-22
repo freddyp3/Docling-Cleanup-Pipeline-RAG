@@ -1,4 +1,4 @@
-"""Asks one model after the other about what the logistic regressions of the three steps aren't sure about (pass_on).
+"""Asks one model after the other about what the logistic regressions of the three steps aren't sure about.
 
 The first tier that is sure enough decides. If none is, or none answers, the result is as without a cascade: the picture
 stays, it keeps its most likely caption, the tables stay apart. No failure removes a picture or stops a document. Every answer is remembered, so a repeated document costs no new calls.
@@ -15,11 +15,16 @@ from typing import TYPE_CHECKING
 
 from src.merging.features import DocIndex
 
-from .question import Misconfigured, Unreachable, make_caption_question, make_prompt, make_question, make_table_question
+from .question import CaptionIndex, Misconfigured, Unreachable, make_caption_question, make_prompt, make_question, make_table_question
 from .types import Answer, AnswerStore, AnyQuestion, Tier, TierError
 
 if TYPE_CHECKING:
     from src.config import Settings
+
+# Where the cascade asks. Wider than what the logistic regression itself marks as unsure (pass_on), because many of its mistakes are
+# a bit further out. Chosen on dev: docs/cascade_improvements.md
+CAPTION_FROM, CAPTION_BELOW = 0.1, 0.8  # probability of the best block. Below: "no caption" is nearly always right, Claude would add one.
+TABLE_FROM, TABLE_BELOW = 0.2, 0.9  # probability that it is one table
 
 GIVE_UP_AFTER = 3  # times in a row that a tier's server couldn't be reached
 COUNTS = ("asked_vlm", "asked_frontier", "solved_vlm", "solved_frontier", "failed_vlm", "failed_frontier", "remembered")
@@ -93,14 +98,21 @@ class Run:
             out.append(prediction)
         return out
 
-    def captions(self, doc: dict) -> Callable[[dict, list[tuple[float, list[str]]]], list[str] | None]:
+    def captions(self, doc: dict) -> Callable[[dict, str, list[tuple[float, list[str]]]], list[str] | None]:
         """The second_opinion for src.captioning.model.correct on this document."""
 
-        def second_opinion(picture: dict, blocks: list[tuple[float, list[str]]]) -> list[str] | None:
-            answer = self._decide(make_caption_question(doc, picture, blocks))
+        index: CaptionIndex | None = None
+
+        def second_opinion(picture: dict, decision: str, blocks: list[tuple[float, list[str]]]) -> list[str] | None:
+            nonlocal index
+            if decision != "pass_on" and not (blocks and CAPTION_FROM <= blocks[0][0] < CAPTION_BELOW):
+                return None
+            index = index or CaptionIndex(doc)  # only if there is a question
+            question = make_caption_question(index, picture, blocks)
+            answer = self._decide(question)
             if answer is None:
                 return None
-            return [] if answer.label == "none" else blocks[int(answer.label) - 1][1]
+            return [] if answer.label == "none" else list(question.candidates[int(answer.label) - 1].refs)
 
         return second_opinion
 
@@ -110,6 +122,8 @@ class Run:
 
         def second_opinion(pair: dict) -> bool | None:
             nonlocal index
+            if pair["decision"] != "pass_on" and not TABLE_FROM <= pair["p_merge"] < TABLE_BELOW:
+                return None
             index = index or DocIndex(doc)  # only if there is a question
             answer = self._decide(make_table_question(index, pair))
             return None if answer is None else answer.label == "same"

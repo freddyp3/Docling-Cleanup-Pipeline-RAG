@@ -398,7 +398,7 @@ def test_with_both_on_a_dead_vlm_comes_first_and_the_frontier_model_answers(monk
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         dead = f"http://127.0.0.1:{s.getsockname()[1]}"
-    settings = Settings(vlm_url=dead, vlm_timeout_s=1.0, frontier_enabled=True, anthropic_api_key=KEY)
+    settings = Settings(vlm_enabled=True, vlm_url=dead, vlm_timeout_s=1.0, frontier_enabled=True, anthropic_api_key=KEY)
     with fake_server(replies((200, body(message(text='{"label": "logo", "confidence": 0.8}'))))) as server:
         monkeypatch.setenv("ANTHROPIC_BASE_URL", server.url)
         cascade = Cascade.from_settings(settings)

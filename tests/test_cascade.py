@@ -26,7 +26,7 @@ from PIL import Image, ImageCms
 from src.captioning.assign import tree_problems
 from src.cascade.cascade import COUNTS, Cascade, Memory, answer_key
 from src.cascade.question import SCHEMA, Misconfigured, Unreachable, make_question, parse_answer, prepare_image, render
-from src.cascade.types import Answer, Question, TierError
+from src.cascade.types import Answer, CaptionQuestion, Question, TierError
 from src.config import Settings
 from src.filtering.model import CATEGORIES, LABELS
 from src.pipeline import __main__ as cli
@@ -552,10 +552,15 @@ def fake_cascade(monkeypatch, unsure_figures):
     """--cascade with fake settings and a fake VLM that calls everything a logo, except the map (page 3, no caption)."""
     tiers = []
     monkeypatch.setattr(Models, "load", classmethod(lambda cls, folder=None: unsure_figures))
-    monkeypatch.setattr(Settings, "load", classmethod(lambda cls, env=None, env_file=None: Settings()))
+    monkeypatch.setattr(Settings, "load", classmethod(lambda cls, env=None, env_file=None: Settings(vlm_enabled=True)))
 
     def from_settings(cls, settings, answers=None):
-        tiers.append(FakeTier(lambda q: ("none", 0.9) if q.page == 3 and not q.caption else ("logo", 0.9)))
+        def reply(q):
+            if isinstance(q, CaptionQuestion):  # the map's caption, about which the logistic regression isn't quite sure
+                return "1", 0.9
+            return ("none", 0.9) if q.page == 3 and not q.caption else ("logo", 0.9)
+
+        tiers.append(FakeTier(reply))
         return Cascade(tiers[-1:], answers)
 
     monkeypatch.setattr(Cascade, "from_settings", classmethod(from_settings))
@@ -572,9 +577,9 @@ def test_one_file_with_the_cascade(tmp_path, monkeypatch, capsys, fake_cascade):
     run(monkeypatch, "--file", tmp_path / "report.json", "--cascade")
     printed = capsys.readouterr().out
     assert "6 of 7 removed: 0 page headers / footers, 6 logos" in printed and "not sure, so kept: 0\n" in printed
-    assert "local model: asked 7, solved 7, failed 0" in printed and "frontier model: asked 0, solved 0, failed 0" in printed
+    assert "local model: asked 8, solved 8, failed 0" in printed and "frontier model: asked 0, solved 0, failed 0" in printed
     assert "answers remembered from before: 0" in printed
-    assert len(fake_cascade) == 1 and len(fake_cascade[0].questions) == 7
+    assert len(fake_cascade) == 1 and len(fake_cascade[0].questions) == 8
     out = json.loads((tmp_path / "report_clean.json").read_text())
     assert [p["content_layer"] for p in out["pictures"]] == ["furniture"] * 6 + ["body"]
 
@@ -587,8 +592,8 @@ def test_a_split_with_the_cascade_uses_one_cascade_and_sums_its_counts(tmp_path,
     run(monkeypatch, "--split", "test", "--data", tmp_path, "--splits", tmp_path / "splits.json", "--cascade")
     printed = capsys.readouterr().out
     total = printed.split("All 2 documents")[1]
-    assert "12 of 14 removed" in total and "local model: asked 7, solved 14, failed 0" in total
-    assert "answers remembered from before: 7" in total  # the second document is the same as the first
+    assert "12 of 14 removed" in total and "local model: asked 8, solved 16, failed 0" in total
+    assert "answers remembered from before: 8" in total  # the second document is the same as the first
     assert len(fake_cascade) == 1
 
 

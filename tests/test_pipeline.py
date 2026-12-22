@@ -54,6 +54,17 @@ def report(caption="Figure 1: Property map") -> dict:
     return doc
 
 
+def linked_report(caption="Figure 1: Property map") -> dict:
+    """The caption is already linked to the map, so the logistic regression is sure about it and no cascade is asked."""
+    doc = report(caption)
+    logo, picture = doc["pictures"][2], doc["pictures"][6]
+    logo["captions"], picture["captions"] = [], [{"$ref": "#/texts/0"}]
+    for p in (logo, picture):
+        p["children"] = list(p["captions"])
+    doc["texts"][0]["parent"] = {"$ref": picture["self_ref"]}
+    return doc
+
+
 @pytest.fixture(scope="module")
 def models() -> Models:
     return Models.load()

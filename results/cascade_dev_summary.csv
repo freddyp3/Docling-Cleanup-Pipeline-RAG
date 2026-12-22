@@ -1,0 +1,5 @@
+version,figures_removed_by_mistake,furniture_left_in,captions_correct,captions_wrong,captions_missing,captions_extra,captions_correct_none,caption_accuracy,table_joins_right,table_joins_wrong,table_joins_missed,table_f1,cut_tables_exact,cut_tables
+logistic regression alone,1,7,2009,42,8,8,40,0.9725,578,12,12,0.9797,224,241
++ local model (first design),1,7,2009,42,8,8,40,0.9725,578,12,12,0.9797,224,241
++ local model + Claude (first design),1,3,2009,41,9,8,40,0.9725,578,12,12,0.9797,224,241
+"Claude, better questions, wider zones (final)",1,1,2018,32,9,8,40,0.9767,582,8,8,0.9864,229,241

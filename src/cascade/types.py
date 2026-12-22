@@ -7,7 +7,7 @@ from typing import Protocol
 
 from src.filtering.model import LABELS  # the four kinds of furniture, and "none" for a real figure
 
-MAX_CANDIDATES = 5  # text blocks that a caption question offers
+MAX_CANDIDATES = 12  # text blocks that a caption question offers
 CAPTION_LABELS = (*(str(n) for n in range(1, MAX_CANDIDATES + 1)), "none")  # the number of a candidate, or no caption
 TABLE_LABELS = ("same", "different")
 ALL_LABELS = {*LABELS, *CAPTION_LABELS, *TABLE_LABELS}
@@ -33,8 +33,10 @@ class Candidate:
     """A text block that may be the caption."""
 
     text: str
+    page: int
     box: Box
-    p: float  # the logistic regression's probability
+    p: float | None  # the logistic regression's probability, None for a block that it doesn't consider
+    refs: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -47,6 +49,7 @@ class CaptionQuestion:
     image: bytes  # PNG
     box: Box
     candidates: tuple[Candidate, ...]  # the most likely one first, at most MAX_CANDIDATES
+    others: tuple[tuple[int, Box], ...] = ()  # page and place of the other figures that these blocks could belong to
 
 
 @dataclass(frozen=True)

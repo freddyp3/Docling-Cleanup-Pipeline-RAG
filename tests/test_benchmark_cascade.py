@@ -677,7 +677,7 @@ def test_no_tier_is_a_message(example, tmp_path, monkeypatch):
 
 
 def test_tiers_come_from_the_settings(monkeypatch):
-    monkeypatch.setattr(Settings, "load", lambda *a, **k: Settings(vlm_model="some-model", vlm_min_conf=0.7))
+    monkeypatch.setattr(Settings, "load", lambda *a, **k: Settings(vlm_enabled=True, vlm_model="some-model", vlm_min_conf=0.7))
     [tier] = bench.load_tiers()
     assert (tier.name, tier.model, tier.min_conf) == ("vlm", "some-model", 0.7)
 

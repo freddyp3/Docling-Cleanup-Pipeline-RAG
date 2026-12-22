@@ -12,16 +12,16 @@ from dataclasses import replace
 import pytest
 
 from src.captioning.assign import tree_problems
-from src.cascade.cascade import Cascade, Memory, answer_key
+from src.cascade.cascade import CAPTION_BELOW, CAPTION_FROM, TABLE_BELOW, TABLE_FROM, Cascade, Memory, answer_key
 from src.cascade.frontier import FrontierTier
-from src.cascade.question import Misconfigured, Unreachable, make_caption_question, make_prompt, make_table_question
+from src.cascade.question import CaptionIndex, Misconfigured, Unreachable, make_caption_question, make_prompt, make_table_question
 from src.cascade.types import MAX_CANDIDATES, Answer, CaptionQuestion, Question, TableQuestion, TierError
 from src.config import Settings
 from src.merging.features import DocIndex, doc_rows
 from src.merging.model import predict
 from src.pipeline.steps import Models, clean
 from tests.test_cascade import FakeTier, all_unsure
-from tests.test_pipeline import report
+from tests.test_pipeline import linked_report, report
 
 MAP = "#/pictures/6"
 PLAIN = [{"$ref": "#/texts/0"}]  # the caption that the logistic regression gives the map
@@ -61,8 +61,8 @@ APART, JOINED = [[1], [2], [4], [5], [6]], [[1], [2], [4, 5], [6]]
 
 def test_sure_cases_are_never_asked(trained):
     vlm = FakeTier(("none", 1))
-    out, summary = ask(trained, vlm)
-    assert vlm.questions == [] and out == clean(report(), trained)[0] and summary["asked_vlm"] == 0
+    out, summary = ask(trained, vlm, doc=linked_report())
+    assert vlm.questions == [] and out == clean(linked_report(), trained)[0] and summary["asked_vlm"] == 0
 
 
 def test_each_step_asks_its_own_question(trained):
@@ -109,20 +109,95 @@ def test_what_a_caption_question_shows(unsure_captions):
     prompt = make_prompt(vlm.questions[0])
     lines = prompt.text.split("\n")
     assert lines[0] == "Page: 3 of 6" and len(lines) == 5 and all(line.isprintable() for line in lines)
-    assert lines[3].startswith('1. "Figure 1: \\"Map\\" Answer 2", probability ') and lines[3].endswith("bottom 0.58")
-    assert lines[4].startswith("2. \"Figure 2: A drawing that Docling didn't find\", probability ")
+    assert lines[3].startswith('1. "Figure 1: \\"Map\\" Answer 2", page 3, left 0.25') and ", bottom 0.58, probability 0." in lines[3]
+    assert lines[4].startswith("2. \"Figure 2: A drawing that Docling didn't find\", page 3, left ") and ", probability 0." in lines[4]
     assert prompt.labels == ("1", "2", "none") and prompt.schema["properties"]["label"]["enum"] == ["1", "2", "none"]
 
 
-def test_at_most_five_blocks_are_offered():
+def text(doc: dict, page: int, box: tuple, content: str, label: str = "text") -> str:
+    """Adds a text block and returns its ref."""
+    ref, (left, top, right, bottom) = f"#/texts/{len(doc['texts'])}", box
+    prov = {"page_no": page, "bbox": {"l": left, "t": top, "r": right, "b": bottom, "coord_origin": "BOTTOMLEFT"}, "charspan": [0, 1]}
+    doc["texts"].append({"self_ref": ref, "parent": {"$ref": "#/body"}, "children": [], "label": label, "text": content, "orig": content, "prov": [prov]})
+    doc["body"]["children"].append({"$ref": ref})
+    return ref
+
+
+def offered(doc: dict, blocks: list) -> list[tuple[str, float | None]]:
+    question = make_caption_question(CaptionIndex(doc), doc["pictures"][6], blocks)
+    return [] if question is None else [(c.refs[0], c.p) for c in question.candidates]
+
+
+def test_text_that_the_logistic_regression_skips_is_offered_too():
+    """Plain text close to the picture, and figure captions on the pages before and after. Without a probability."""
     doc = report()
-    q = make_caption_question(doc, doc["pictures"][6], [(0.4 - i / 100, ["#/texts/0"]) for i in range(9)])
-    assert len(q.candidates) == MAX_CANDIDATES == 5 and make_prompt(q).labels == ("1", "2", "3", "4", "5", "none")
+    near = text(doc, 3, (150, 320, 450, 310), "A panel title in plain text")
+    text(doc, 3, (150, 60, 450, 50), "Body text far from the picture")
+    before, after = text(doc, 2, (150, 90, 450, 80), "Figure 0: On the page before"), text(doc, 4, (150, 700, 450, 690), "Figure 3: On the page after")
+    text(doc, 4, (150, 600, 450, 590), "Body text on the page after")
+    text(doc, 5, (150, 600, 450, 590), "Figure 4: Two pages later")
+    assert offered(doc, [(0.4, ["#/texts/0"]), (0.1, ["#/texts/3"])]) == [("#/texts/0", 0.4), ("#/texts/3", 0.1), (near, None), (before, None), (after, None)]
+
+
+def test_running_headers_and_table_captions_are_not_offered():
+    doc = report()
+    for page in (2, 3, 4):
+        text(doc, page, (150, 320, 450, 310), "Technical report 2024")
+    text(doc, 3, (150, 320, 450, 310), "Page 3", "page_footer")
+    text(doc, 3, (150, 320, 450, 310), "Table 9: Something else")
+    assert offered(doc, [(0.4, ["#/texts/0", "#/texts/3"])]) == [("#/texts/0", 0.4)]
+
+
+def test_nothing_to_choose_from_is_no_question():
+    doc = report()
+    doc["texts"] = []
+    assert offered(doc, []) == []
+
+
+def test_the_number_of_blocks_is_limited():
+    doc = report()
+    for i in range(9):
+        text(doc, 3, (150, 325 - i, 450, 315 - i), f"Near {i}")
+        for page in (2, 4):
+            text(doc, page, (150, 300 - i, 450, 290 - i), f"Figure {page}{i}: Other page")
+    found = offered(doc, [(0.4 - i / 100, ["#/texts/0"]) for i in range(9)])
+    assert len(found) == MAX_CANDIDATES == 12 and [p is not None for _, p in found] == [True] * 5 + [False] * 7
+
+
+def test_an_offered_block_becomes_the_caption(unsure_captions):
+    """Also one from another page that only the vision model considered. The document tree stays correct (see ask)."""
+    doc = report()
+    ref = text(doc, 4, (150, 700, 450, 690), "Figure 3: On the page after")
+    out, _ = ask(unsure_captions, FakeTier(lambda q: (str([c.refs for c in q.candidates].index((ref,)) + 1), 0.9)), doc=doc)
+    assert captions(out) == [{"$ref": ref}]
+
+
+def test_the_places_of_the_other_figures_are_shown():
+    doc = report()
+    q = make_caption_question(CaptionIndex(doc), doc["pictures"][6], [(0.4, ["#/texts/0"])])
+    assert [page for page, _ in q.others] == [3] and make_prompt(q).text.count("Another figure: page 3, left ") == 1
+
+
+@pytest.mark.parametrize(
+    "p, decision, asked",
+    [(CAPTION_FROM - 0.01, "none", False), (CAPTION_FROM, "none", True), (CAPTION_BELOW - 0.01, "caption", True), (CAPTION_BELOW, "caption", False),
+     (0.99, "pass_on", True), (0.01, "pass_on", True)],
+)  # fmt: skip
+def test_where_captions_are_asked(p, decision, asked):
+    """An unsure case (pass_on) is always asked, whatever the thresholds of the model are."""
+    doc, vlm = report(), FakeTier(("none", 0.9))
+    answer = Cascade([vlm]).start().captions(doc)(doc["pictures"][6], decision, [(p, ["#/texts/0"])])
+    assert (len(vlm.questions) == 1, answer) == (asked, [] if asked else None)
+
+
+def test_a_picture_without_any_block_is_not_asked():
+    doc, vlm = report(), FakeTier(("1", 1))
+    assert Cascade([vlm]).start().captions(doc)(doc["pictures"][6], "none", []) is None and vlm.questions == []
 
 
 def test_a_caption_of_two_blocks_is_one_candidate_with_the_box_around_both():
     doc = report()
-    [c] = make_caption_question(doc, doc["pictures"][6], [(0.4, ["#/texts/0", "#/texts/3"])]).candidates
+    [c] = make_caption_question(CaptionIndex(doc), doc["pictures"][6], [(0.4, ["#/texts/0", "#/texts/3"])]).candidates
     assert c.text == "Figure 1: Property map Figure 2: A drawing that Docling didn't find"
     assert c.box == pytest.approx((150 / 612, 452 / 792, 450 / 612, 692 / 792))
 
@@ -132,7 +207,7 @@ def test_a_caption_of_two_blocks_is_one_candidate_with_the_box_around_both():
 
 def test_a_table_answer_decides(unsure_tables):
     vlm = FakeTier(lambda q: ("same", 0.9) if q.second.page == 5 else ("different", 0.9))
-    out, summary = ask(unsure_tables, vlm)
+    out, summary = ask(unsure_tables, vlm, doc=linked_report())
     assert table_pages(out) == JOINED
     assert (summary["unsure_tables"], summary["pieces_joined"], summary["asked_vlm"], summary["solved_vlm"]) == ([], 2, 2, 2)
 
@@ -150,7 +225,7 @@ def test_no_table_answer_leaves_them_apart(unsure_tables, reply):
 
 def test_what_a_table_question_shows(unsure_tables):
     vlm = FakeTier(("different", 0.9))
-    ask(unsure_tables, vlm)
+    ask(unsure_tables, vlm, doc=linked_report())
     first, second = vlm.questions
     assert first.image is None and first.guess_p > 0.5  # the made-up tables do belong together
     text = make_prompt(first).text.split("\n")
@@ -158,6 +233,17 @@ def test_what_a_table_question_shows(unsure_tables):
     assert text[3:6] == ['Header row: "Hole | From | To"', 'Last rows: "DH-1 | 0 | 5"', 'Last rows: "DH-2 | 5 | 9"']
     assert text[6].startswith("Second table: page 5, 3 columns") and text[-2:] == ['First rows: "DH-3 | 9 | 12"', "Text between them: none"]
     assert second.second.title == "Table 2: Assays" and make_prompt(second).labels == ("same", "different")
+
+
+@pytest.mark.parametrize(
+    "p, decision, asked",
+    [(TABLE_FROM - 0.01, "separate", False), (TABLE_FROM, "separate", True), (TABLE_BELOW - 0.01, "merge", True), (TABLE_BELOW, "merge", False), (0.95, "pass_on", True)],
+)  # fmt: skip
+def test_where_tables_are_asked(trained, p, decision, asked):
+    doc, vlm = report(), FakeTier(("different", 0.9))
+    pair = predict(trained.tables, doc_rows("", doc, {"#/tables/0", "#/tables/1"}))[0]
+    answer = Cascade([vlm]).start().tables(doc)({**pair, "p_merge": p, "decision": decision})
+    assert (len(vlm.questions) == 1, answer) == (asked, False if asked else None)
 
 
 def test_a_table_without_cells_is_not_asked(trained):
@@ -206,7 +292,7 @@ def test_the_key_changes_with_the_candidates_and_the_rows(trained):
     assert len({answer_key(vlm, q) for q in changed}) == len(changed)
 
 
-@pytest.mark.parametrize("label", ["6", "yes", ""])
+@pytest.mark.parametrize("label", ["0", str(MAX_CANDIDATES + 1), "yes", ""])
 def test_unknown_labels_are_no_answer(label):
     with pytest.raises(ValueError):
         Answer(label, 0.9, "vlm", "small")
@@ -222,7 +308,7 @@ def test_the_frontier_model_gets_a_table_question_as_text_only(unsure_tables, mo
 
     client = type("Client", (), {"beta": type("Beta", (), {"messages": Messages()})()})()
     monkeypatch.setattr(FrontierTier, "_make_client", lambda self: client)
-    ask(unsure_tables, FrontierTier(Settings(frontier_enabled=True, anthropic_api_key="made-up")))
+    ask(unsure_tables, FrontierTier(Settings(frontier_enabled=True, anthropic_api_key="made-up")), doc=linked_report())
     [content] = [m["content"] for m in sent[0]["messages"]]
     assert [block["type"] for block in content] == ["text"] and "DH-3" in content[0]["text"]
     assert sent[0]["output_config"]["format"]["schema"]["properties"]["label"]["enum"] == ["same", "different"]

@@ -38,7 +38,7 @@ from src.workers import tasks
 from src.workers.app import QUEUE, configure, queue_length
 from tests.test_cascade import Request, all_unsure, fake_server
 from tests.test_filtering_features import png_uri
-from tests.test_pipeline import report
+from tests.test_pipeline import linked_report
 from tests.test_storage import expire, items, row, sql
 
 pytest_plugins = "tests.services"
@@ -156,7 +156,7 @@ class Crew:
     def enqueue(self, n: int = 1, first: int = 1) -> list[int]:
         """n documents, with ids from first, which is the next free one. Each has images of its own size, so no two documents have a question in common."""
         for i in range(first, first + n):
-            doc = {**report(), "name": f"{FOLDER} {i}"}
+            doc = {**linked_report(), "name": f"{FOLDER} {i}"}
             for p in doc["pictures"]:
                 p["image"]["uri"] = png_uri(0.8 if p["self_ref"] == "#/pictures/6" else 0.3, (60 + i, 40))
             (self.folder / f"{i}.json").write_text(json.dumps(doc))
@@ -171,7 +171,7 @@ class Crew:
         """Starts a worker, without waiting for it."""
         s = self.settings
         env = {
-            "PATH": os.environ["PATH"], "DATABASE_URL": s.database_url, "REDIS_URL": s.redis_url, "VLM_URL": s.vlm_url,
+            "PATH": os.environ["PATH"], "DATABASE_URL": s.database_url, "REDIS_URL": s.redis_url, "VLM_ENABLED": "true", "VLM_URL": s.vlm_url,
             "VLM_TIMEOUT_S": str(s.vlm_timeout_s), "LEASE_S": str(s.lease_s), "MAX_ATTEMPTS": str(s.max_attempts),
             "WORKERS_TEST_PLAN": json.dumps({"marker_dir": str(self.markers), "die": die or {}, "hold": hold or {}}),
         }  # fmt: skip
@@ -232,7 +232,7 @@ def reference(document_id: int, doc: dict) -> dict[str, list[tuple]]:
     """The rows that clean() gives in this process, with the same models and answers, as items() reads them."""
     models = Models.load()
     with fake_server(answer) as server:
-        cascade = Cascade.from_settings(Settings(vlm_url=server.url))
+        cascade = Cascade.from_settings(Settings(vlm_enabled=True, vlm_url=server.url))
         cleaned, summary = clean(doc, replace(models, figures=all_unsure(models).figures), cascade)
     assert (summary["asked_vlm"], summary["solved_vlm"], summary["removed_logo"]) == (PICTURES, PICTURES, PICTURES - 1)
     order = rows.positions(cleaned)
@@ -246,7 +246,7 @@ def crew(database_url, redis_url, postgres, redis_server, vlm, tmp_path, monkeyp
     with Store(database_url) as store:
         store.init()
     settings = Settings(
-        database_url=database_url, redis_url=redis_url, vlm_url=vlm.url, vlm_timeout_s=2 * WAIT_S, lease_s=300, max_attempts=MAX_ATTEMPTS
+        database_url=database_url, redis_url=redis_url, vlm_enabled=True, vlm_url=vlm.url, vlm_timeout_s=2 * WAIT_S, lease_s=300, max_attempts=MAX_ATTEMPTS
     )
     crew = Crew(configure(settings), tmp_path)
     try:
