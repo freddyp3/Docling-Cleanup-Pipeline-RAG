@@ -12,17 +12,19 @@ import json
 import unicodedata
 from collections import defaultdict
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from pathlib import Path
 
 import numpy as np
 
-from src.benchmark.captions import BASE_STAGE, GtCaption, json_files, load_ground_truth
+from src.benchmark.captions import BASE_STAGE, GtCaption, json_files, load_ground_truth, nfc, norm_text
 from src.filtering.model import content_hash, cv_folds
 
 from .assign import apply_captions
 from .pairs import FEATURES, doc_rows, pictures_in_play
+from .pdf_text import PdfCaptions, drop_unused, find_captions, read_pages
 
 CUTOFF = 0.2  # middle of the flat region on dev (0.05 to 0.3)
 UNSURE = 0.5  # a caption below this probability is still given, but the picture is marked pass_on
@@ -93,23 +95,36 @@ def holds_part(block: str, typed: str) -> bool:
     return shorter > 0 and SequenceMatcher(None, a, b, autojunk=False).find_longest_match(0, len(a), 0, len(b)).size >= 0.8 * shorter
 
 
-def load_rows(data_dir: Path, docs: list[str], stage: str = "01_raw_docling"):
+def pdf_files(data_dir: Path) -> dict[str, Path]:
+    """{doc: its PDF}, for the docs that have one"""
+    return {nfc(p.stem): p for p in sorted((data_dir / "00_source_pdfs").glob("*.pdf"))}
+
+
+def load_rows(data_dir: Path, docs: list[str], stage: str = "01_raw_docling", use_pdf: bool = True):
     """Dev only: {doc: pair rows with a label}, {doc: {picture: true caption}}, {doc: content hash}.
-    label = 1 if the block is the picture's caption in the ground truth (03_manual_refined). unclear = 1: see holds_part()."""
+    label = 1 if the block is the picture's caption in the ground truth (03_manual_refined). unclear = 1: see holds_part().
+    added = the text of a block that comes from the PDF. It is right if it is the caption that the reviewer typed."""
     files = json_files(data_dir / stage)
     rows: dict[str, list[dict]] = {}
     truth: dict[str, dict[str, GtCaption]] = {}
     hashes: dict[str, str] = {}
+    pdfs = pdf_files(data_dir) if use_pdf else {}
+    with ThreadPoolExecutor(4) as pool:  # each one waits for its own pdftotext
+        pages = dict(zip(docs, pool.map(lambda d: read_pages(pdfs[d]) if d in pdfs else [], docs)))
     for d in docs:
         gt = load_ground_truth(data_dir / "03_manual_refined" / "annotations", data_dir / BASE_STAGE, [d])
         truth[d] = gt[d].captions if d in gt else {}
         doc = json.loads(files[d].read_text())
-        rows[d], hashes[d] = doc_rows(d, doc), content_hash(doc)
+        hashes[d], pdf = content_hash(doc), find_captions(doc, pages.pop(d))
+        doc = pdf.doc
+        rows[d] = doc_rows(d, doc, pdf)
         texts = {t["self_ref"]: t["text"] for t in doc["texts"]}
         for r in rows[d]:
             true = truth[d].get(r["picture"])
-            r["label"] = int(bool(true and true.refs) and r["refs"].split() == true.refs)
-            r["unclear"] = int(bool(true and true.typed) and holds_part(" ".join(texts[x] for x in r["refs"].split()), true.typed))
+            r["added"] = texts[r["refs"]] if pdf.added(r["refs"].split()[0]) else ""
+            read = bool(r["added"] and true and not true.refs) and norm_text(r["added"]) == norm_text(true.typed)
+            r["label"] = int(read or (bool(true and true.refs) and r["refs"].split() == true.refs))
+            r["unclear"] = int(bool(true and true.typed) and not read and holds_part(" ".join(texts[x] for x in r["refs"].split()), true.typed))
     return rows, truth, hashes
 
 
@@ -195,13 +210,16 @@ def add_caption(doc: dict, picture: dict, text: str) -> tuple[dict, str]:
 
 
 def correct(doc: dict, model: Model, name: str = "",
-            second_opinion: Callable[[dict, str, list[tuple[float, list[str]]]], list[str] | str | None] | None = None) -> tuple[dict, list[dict]]:
-    """The corrected copy of a DoclingDocument (only caption links change, and captions that second_opinion read are added), and one prediction per picture.
+            second_opinion: Callable[[dict, str, list[tuple[float, list[str]]]], list[str] | str | None] | None = None,
+            pdf: PdfCaptions | None = None) -> tuple[dict, list[dict]]:
+    """The corrected copy of a DoclingDocument (only caption links change, and captions that
+    second_opinion read or that come from the PDF are added), and one prediction per picture.
 
     decision: caption, pass_on (caption given, but the model is unsure), read (by second_opinion), none, or not_a_figure (furniture, running header / footer).
     second_opinion: called for every picture that can have a caption, with the decision and (probability, text refs) of its blocks,
-    the chosen one first, then the most likely ones. Returns the refs of the caption, [] for no caption, a text that is on the page but in no block, or None to leave the decision as it is."""
-    rows = doc_rows(name, doc)
+    the chosen one first, then the most likely ones. Returns the refs of the caption, [] for no caption, a text that is on the page but in no block, or None to leave the decision as it is.
+    pdf: from find_captions(). Then doc is pdf.doc, and the captions from the PDF that a picture uses stay in the result."""
+    rows = doc_rows(name, doc, pdf)
     probs = model.proba(rows) if rows else np.zeros(0)
     best = best_blocks(rows, probs)
     taken = decide(rows, probs, model.cutoff, model.bonus)
@@ -227,4 +245,9 @@ def correct(doc: dict, model: Model, name: str = "",
             "doc": name, "page": pic["prov"][0]["page_no"] if pic.get("prov") else "", "picture": ref, "decision": decision,
             "probability": round(p, 4), "refs": " ".join(given), "text": " ".join(texts[r] for r in given),
         })
-    return apply_captions(doc, captions), predictions
+    out = apply_captions(doc, captions)
+    if pdf is not None:
+        out, renamed = drop_unused(out, pdf.first)
+        for p in predictions:
+            p["refs"] = " ".join(renamed.get(r, r) for r in p["refs"].split())
+    return out, predictions

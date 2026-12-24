@@ -9,8 +9,12 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter, defaultdict
+from typing import TYPE_CHECKING
 
 from .assign import Box, Options, Pic, Unit, _pictures, _texts, find_candidates, fits, h_overlap, is_table_caption
+
+if TYPE_CHECKING:
+    from .pdf_text import PdfCaptions
 
 FEATURES = {  # what the model uses
     "distance": "points between the picture and the block (log scale)",
@@ -59,9 +63,10 @@ def pictures_in_play(doc: dict) -> list[Pic]:
     return [p for p in pics if p.ref not in running]
 
 
-def candidates(doc: dict) -> list[Unit]:
+def candidates(doc: dict, pdf: PdfCaptions | None = None) -> list[Unit]:
     """v1's caption candidates without numbered section headings, plus "(a) ..." panel captions and "Table N" blocks that Docling
-    linked to a picture. v1 already leaves out other "Table N" blocks, captions of tables, notes and running headers / footers."""
+    linked to a picture. v1 already leaves out other "Table N" blocks, captions of tables, notes and running headers / footers.
+    pdf: the captions that find_captions() added to doc. The blocks they stand for are left out."""
     pages_with = defaultdict(set)  # exact text -> its pages
     for _, t, page, _ in _texts(doc, page_heights(doc)):
         pages_with[t["text"]].add(page)
@@ -78,6 +83,15 @@ def candidates(doc: dict) -> list[Unit]:
         panel = t["label"] in ("caption", "text", "list_item") and PANEL_RE.match(t["text"])
         if t["self_ref"] not in skip and (panel or (t["self_ref"] in linked and is_table_caption(t["text"]))):
             units.append(Unit([t["self_ref"]], page, box, False))
+    if pdf is not None:
+        units = [u for u in units if u.refs[0] not in pdf.damaged]
+        known = {r: u for u in units for r in u.refs}
+        for _, t, page, box in _texts(doc, page_heights(doc)):
+            if t["self_ref"] in pdf.misread:
+                if t["self_ref"] in known:
+                    known[t["self_ref"]].sure = True
+                else:
+                    units.append(Unit([t["self_ref"]], page, box, True))
     return units
 
 
@@ -103,9 +117,9 @@ def between(a: Box, b: Box, others: list[Box]) -> bool:
     return any(min(x.t, top.b) - max(x.b, bottom.t) > (x.t - x.b) / 2 and x.r > left and x.l < right for x in others)
 
 
-def doc_rows(name: str, doc: dict) -> list[dict]:
+def doc_rows(name: str, doc: dict, pdf: PdfCaptions | None = None) -> list[dict]:
     """One row per pair where the block is above or below the picture: ids (doc, page, picture, refs), FEATURES and TESTED."""
-    pics, units = pictures_in_play(doc), candidates(doc)
+    pics, units = pictures_in_play(doc), candidates(doc, pdf)
     texts = {t["self_ref"]: t for t in doc.get("texts", [])}
     linked = {p["self_ref"]: [c["$ref"] for c in p.get("captions", [])] for p in doc.get("pictures", [])}
 

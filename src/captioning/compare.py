@@ -82,13 +82,19 @@ def one_to_one(rows, probs, cutoff: float = CUTOFF) -> Captions:
 # ---------- scores ----------
 
 
-def outcomes(truth: dict[str, dict[str, GtCaption]], captions: Captions) -> dict[tuple[str, str], str]:
-    """The benchmark's outcome per scored picture. v2 adds no text blocks, so every linked ref is an existing one."""
+def added_texts(rows: dict[str, list[dict]]) -> dict[str, dict[str, str]]:
+    """{doc: {ref: text}} of the blocks that come from the PDF"""
+    return {d: {r["refs"]: r["added"] for r in rows[d] if r.get("added")} for d in rows}
+
+
+def outcomes(truth: dict[str, dict[str, GtCaption]], captions: Captions, added: dict[str, dict[str, str]] | None = None) -> dict[tuple[str, str], str]:
+    """The benchmark's outcome per scored picture. added: from added_texts(). Every other ref is a block of Docling."""
     out = {}
     for d, pics in truth.items():
         for pic, true in pics.items():
             refs = captions.get((d, pic), [])
-            out[d, pic] = outcome(true, refs, {}, dict.fromkeys(refs, ""))
+            new = (added or {}).get(d, {})
+            out[d, pic] = outcome(true, refs, new, {r: "" for r in refs if r not in new})
     return out
 
 
@@ -137,9 +143,10 @@ def cause(true: GtCaption, given: list[str], texts: dict[str, tuple[int, str]], 
 
 
 def error_list(rows, probs, truth, captions: Captions, texts) -> list[dict]:
-    out = []
+    out, added = [], added_texts(rows)
+    texts = {d: {**texts[d], **{ref: (0, text) for ref, text in added[d].items()}} for d in rows}
     owners = {(d, r): pic for d, pics in truth.items() for pic, t in pics.items() for r in t.refs}
-    for (d, pic), o in outcomes(truth, captions).items():
+    for (d, pic), o in outcomes(truth, captions, added).items():
         if right(o):
             continue
         mine = [(r, p) for r, p in zip(rows[d], probs[d]) if r["picture"] == pic]
@@ -181,18 +188,21 @@ def run(data_dir: Path, docs: list[str], out_dir: Path, log=print) -> None:
         for g in MAX_GAPS:
             v1[g].update({(d, pic): refs for pic, refs in assign(doc, Options(max_gap=g)).captions.items()})
         del doc
-    base = outcomes(truth, v1[36])
+    base, added = outcomes(truth, v1[36]), added_texts(rows)
 
     def line(name: str, captions: Captions) -> dict:
-        return summary(name, outcomes(truth, captions), base, groups)
+        return summary(name, outcomes(truth, captions, added), base, groups)
 
     features, everything = list(FEATURES), [*FEATURES, *TESTED]
     lr, rf = out_of_fold(rows, hashes, logistic, features), out_of_fold(rows, hashes, forest, features)
     nearest = {(d, pic): r["refs"].split() for d in rows for pic, (_, r) in best_blocks(rows[d], [-r["distance"] for r in rows[d]]).items()}
+    docling_only, _, _ = load_rows(data_dir, docs, use_pdf=False)
+    lr_docling = out_of_fold(docling_only, hashes, logistic, features)
     table = [
         line("v1 rules", v1[36]),
         line("nearest caption-like text", nearest),
         line("logistic regression (5 features)", page_together(rows, lr)),
+        summary("logistic regression (5 features), without the PDF", outcomes(truth, page_together(docling_only, lr_docling)), base, groups),
         line("logistic regression (5 features), each picture on its own", most_likely(rows, lr)),
         line("logistic regression (all 12)", page_together(rows, out_of_fold(rows, hashes, logistic, everything))),
         line("random forest (5 features)", page_together(rows, rf)),
@@ -204,7 +214,7 @@ def run(data_dir: Path, docs: list[str], out_dir: Path, log=print) -> None:
                        *((f"plus {f}", [*features, f]) for f in TESTED)]:
         probs = out_of_fold(rows, hashes, logistic, used)
         ablation.append({**line(name, page_together(rows, probs)), "probability_error": probability_error(rows, probs)})
-    mine, old = per_company(outcomes(truth, page_together(rows, lr)), groups), per_company(base, groups)
+    mine, old = per_company(outcomes(truth, page_together(rows, lr), added), groups), per_company(base, groups)
     errors = error_list(rows, lr, truth, page_together(rows, lr), texts)
     write_csv(out_dir / "comparison_dev.csv", table)
     write_csv(out_dir / "features_dev.csv", ablation)
