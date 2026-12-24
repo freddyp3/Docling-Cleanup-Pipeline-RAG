@@ -6,7 +6,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.png">
-  <img alt="Docling reports go through a Redis job queue to parallel Celery workers, which filter figures, link captions and merge tables with logistic regression, ask a local VLM and then a frontier model if unsure, and store the result in PostgreSQL" src="docs/images/architecture.png">
+  <img alt="Docling reports go through a Redis job queue to parallel Celery workers, which filter figures, link captions and merge tables with logistic regression, optionally ask a local VLM and then a frontier model if unsure, and store the result in PostgreSQL. A before and after picture shows a logo removed, a caption added and a split table joined" src="docs/images/architecture.png">
 </picture>
 
 Each step is a logistic regression on layout and text features, trained on 35 labelled reports. It runs on a CPU, at about 145 pages per second. Cases that a step is unsure about, around 5 per report, can go to Claude. To cut API costs, a local vision model (Qwen2.5-VL 3B) can look at them first, so that fewer reach Claude.
