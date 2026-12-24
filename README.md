@@ -9,7 +9,7 @@
   <img alt="Docling reports go through a Redis job queue to parallel Celery workers, which filter figures, link captions and merge tables with logistic regression, optionally ask a local VLM and then a frontier model if unsure, and store the result in PostgreSQL. A before and after picture shows a logo removed, a caption added and a split table joined" src="docs/images/architecture.png">
 </picture>
 
-Each step is a logistic regression on layout and text features, trained on 35 labelled reports. It runs on a CPU, at about 145 pages per second. Cases that a step is unsure about, around 5 per report, can go to Claude. To cut API costs, a local vision model (Qwen2.5-VL 3B) can look at them first, so that fewer reach Claude.
+Each step is a logistic regression on layout and text features, trained on 35 labelled reports. It runs on a CPU, at about 90 pages per second. Cases that a step is unsure about, around 5 per report, can go to Claude. To cut API costs, a local vision model (Qwen2.5-VL 3B) can look at them first, so that fewer reach Claude.
 
 ## Usage
 
@@ -17,12 +17,12 @@ Python 3.12.
 
 ```bash
 pip install -r requirements.txt
-python -m src.pipeline --file report.json --out report_clean.json
+python -m src.pipeline --file report.json --pdf report.pdf --out report_clean.json
 ```
 
-`report.json` is a Docling document saved with `save_as_json`, converted with `generate_picture_images=True`. The trained models are in `models/`.
+`report.json` is a Docling document saved with `save_as_json`, converted with `generate_picture_images=True`. `--pdf` is optional and needs [poppler](https://poppler.freedesktop.org): captions that Docling lost or cut off then come from the PDF's own text. The trained models are in `models/`.
 
-I use Claude as the frontier model. To have Claude check the unsure cases, copy [.env.example](.env.example) to `.env`, set `FRONTIER_ENABLED=true` and your API key, and add `--cascade`. `VLM_ENABLED=true` puts the local model in front. With `--pdf report.pdf`, Claude can also read captions from the page that Docling missed. Setup: [src/cascade](src/cascade/README.md).
+I use Claude as the frontier model. To have Claude check the unsure cases, copy [.env.example](.env.example) to `.env`, set `FRONTIER_ENABLED=true` and your API key, and add `--cascade`. `VLM_ENABLED=true` puts the local model in front. With `--pdf`, Claude can also read captions that are only in an image. Setup: [src/cascade](src/cascade/README.md).
 
 To process many documents in parallel, with Celery, Redis and PostgreSQL:
 
@@ -45,13 +45,13 @@ Measured on 15 reports (4,207 pages) from companies that aren't in the training 
 | F1 | 0.999 |
 | False positive rate (real figures removed) | 0.6 % |
 | **Caption correction** (1,057 figures) | |
-| Accuracy | 93.7 % |
+| Accuracy, without Claude | 95.1 % |
 | **Table merging** (1,116 table pairs) | |
 | Precision / recall | 99.7 % / 99.9 % |
 | F1 | 0.998 |
 | False positive rate (separate tables joined) | 0.5 % |
 | Split tables put back together exactly | 211 of 213 |
-| **Speed** | 4,207 pages in 29 s on a laptop CPU |
+| **Speed** | 4,207 pages in 46 s on a laptop CPU, with reading the PDFs |
 
 How each step works, what else was tried, and what it still gets wrong:
 
@@ -64,6 +64,7 @@ How each step works, what else was tried, and what it still gets wrong:
 
 - English only.
 - Captions of tables aren't corrected.
+- The parallel workers don't read the PDFs yet, so they correct fewer captions.
 - Tables that continue in the next column of the same page aren't merged.
 
 ## Development

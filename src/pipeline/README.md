@@ -8,13 +8,14 @@ From the repo root, in the conda env `docling-cleanup`:
 
 ```bash
 python -m src.pipeline --file report.json --out report_clean.json   # any raw Docling JSON
+python -m src.pipeline --file report.json --pdf report.pdf          # with captions from the PDF that Docling didn't read well
 python -m src.pipeline --split dev                                  # the benchmark documents -> <data>/07_pipeline/
 python -m src.benchmark.combined --split dev                        # score the result on all three methods
 ```
 
-`--file` needs only this repo and the input file: no data folder, no PDF, no internet. Without `--out` it writes `report_clean.json` next to the input. A report takes about 0.7 s (dev: at most 3.3 s).
+`--file` needs only this repo and the input file: no data folder, no internet. The PDF is optional: with `--pdf`, captions that Docling lost, cut off or glued together come from the PDF's own text. That needs `pdftotext` from poppler. `--split` finds the PDFs in `00_source_pdfs/` by itself, and the workers don't read them. Without `--out` it writes `report_clean.json` next to the input. A report takes about 0.7 s (dev: at most 3.3 s), with the PDF about 1 s more.
 
-From code: `cleaned, summary = clean(doc, Models.load())`, both from `src.pipeline.steps`. `doc` is the JSON as a dict.
+From code: `cleaned, summary = clean(doc, Models.load(), pdf=path)`, both from `src.pipeline.steps`. `doc` is the JSON as a dict.
 
 ## What it prints
 
@@ -35,6 +36,7 @@ report.json: 134 pages, 0.7 s
 | Pictures | Removed pictures stay in the file, marked as page furniture. They aren't in the Markdown. |
 | not sure, so kept | Looks like furniture, but the model isn't confident. |
 | Captions | Pictures that now have another caption than Docling gave them, or have one for the first time, or no longer have one. |
+| from the PDF | Only with `--pdf`: captions that were added, because Docling didn't read them well. |
 | given, but not sure | The best caption found, with a probability under 50 %. |
 | Tables | A table that runs over several pages is now one table. A repeated header is dropped. |
 | not sure, so left apart | Two tables that may belong together (page where the first one ends). |
@@ -44,7 +46,7 @@ The page numbers are where a person should look. With `--cascade`, [stronger mod
 
 ## What was measured (dev, 35 reports, models that never saw the report's company)
 
-Each method scores the same in the pipeline as on its own: 1 of 2,107 real figures removed by mistake, caption accuracy 0.971, table merging F1 0.980.
+Each method scores the same in the pipeline as on its own: 1 of 2,107 real figures removed by mistake, caption accuracy 0.981, table merging F1 0.980.
 
 1. **Table merging gets another input than it was trained on**: our own filtered and corrected document instead of `02_post_processed`. No decision changed. For 12 of the 1,086 scored pairs the probability moved, by less than 0.1.
 2. **Tables of contents are recognised by Docling's own label** (`document_index`), because a new document has no reviewed list of them. The score stays the same. The reviewed list also leaves out lists of abbreviations, and the label doesn't, so the pipeline joins 60 more pairs, all inside such lists. By eye, 58 of them continue the same list and 2 join two lists that follow each other.
@@ -55,7 +57,7 @@ Nothing gets lost: all 35 documents load in docling-core and export to Markdown,
 
 - It looks at the pictures themselves, and Docling only saves those in the JSON when asked to (`generate_picture_images=True`). Without them it still works and says so, but leaves more furniture in (73 pieces on dev instead of 7).
 - If Docling didn't mark a repeated header as a header, that row stays in the middle of the joined table (12 of 650 joined pieces on dev).
-- It can't fix what Docling didn't read. The limits of each method are in `src/filtering`, `src/captioning` and `src/merging`.
+- It can't fix what Docling didn't read, except for "Figure N" captions with `--pdf`. The limits of each method are in `src/filtering`, `src/captioning` and `src/merging`.
 
 ## Code
 

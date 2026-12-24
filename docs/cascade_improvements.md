@@ -4,6 +4,8 @@ How the second opinion for unsure cases went from almost no effect to 37 % fewer
 
 Words used here: **dev** is the 35 reports the pipeline was built on. Every report is scored by models that never saw its company. **Test** is 15 reports from other companies. The **local VLM** is Qwen2.5-VL 3B, a small vision model that runs on the same machine. **Claude** was simulated for these numbers, see [How it was measured](#how-it-was-measured).
 
+> The caption numbers on this page are from before [the caption step read the PDF's own text](caption_correction.md). Without Claude it now gets 98.1 % right on dev and 95.1 % on test, more than with Claude here. What Claude adds to that hasn't been measured.
+
 ## Result
 
 An unsure case goes from the logistic regression to Claude. Mistakes:

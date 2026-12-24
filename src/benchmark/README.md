@@ -172,12 +172,12 @@ leave-one-company-out and a little optimistic, because features and cutoffs were
 |---|---|---|---|---|---|---|---|---|
 | dev | `01_raw_docling` | 2,107 | 1,763 | 61 | 246 | 17 | 20 | 0.846 |
 | dev | `05_caption_v1` | 2,107 | 2,000 | 35 | 35 | 0 | 37 | 0.967 |
-| dev | `05_caption_v2` | 2,107 | 2,009 | 50 | 11 | 0 | 37 | 0.971 |
-| dev | `07_pipeline` | 2,107 | 2,009 | 50 | 11 | 0 | 37 | 0.971 |
+| dev | `05_caption_v2` | 2,107 | 2,031 | 29 | 10 | 0 | 37 | 0.981 |
+| dev | `07_pipeline` | 2,107 | 2,031 | 29 | 10 | 0 | 37 | 0.981 |
 | test | `01_raw_docling` | 1,057 | 827 | 20 | 178 | 0 | 32 | 0.813 |
 | test | `05_caption_v1` | 1,057 | 941 | 18 | 66 | 0 | 32 | 0.921 |
-| test | `05_caption_v2` | 1,057 | 951 | 27 | 47 | 3 | 29 | 0.927 |
-| test | `07_pipeline` | 1,057 | 951 | 27 | 47 | 2 | 30 | 0.928 |
+| test | `05_caption_v2` | 1,057 | 975 | 25 | 25 | 3 | 29 | 0.950 |
+| test | `07_pipeline` | 1,057 | 975 | 25 | 25 | 2 | 30 | 0.951 |
 
 **Table merging** (table pairs on consecutive pages; false positive rate = separate tables wrongly merged; chain accuracy = multi-page tables put together exactly)
 

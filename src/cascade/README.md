@@ -37,7 +37,7 @@ Without `--cascade` the pipeline does exactly what it did before, and reads no `
 
 ## Captions that Docling didn't read
 
-Claude may also read a caption from the page, if none of the blocks holds it. It needs an image of the page: either Docling saved it (`generate_page_images=True`), or you give the PDF, which needs `pdftoppm` from poppler:
+Claude may also read a caption from the page, if none of the blocks holds it. It needs an image of the page: either Docling saved it (`generate_page_images=True`), or you give the PDF, which needs `pdftoppm` from poppler. With the PDF, captions that it holds as text are already found [without Claude](../captioning/README.md), and are among the blocks:
 
 ```bash
 python -m src.pipeline --file report.json --pdf report.pdf --cascade

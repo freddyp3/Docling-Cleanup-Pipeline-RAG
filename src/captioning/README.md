@@ -2,10 +2,10 @@
 
 Gives every real figure in a Docling document its caption. Two versions:
 
-- **v2**: a logistic regression says how likely each text block is to be a picture's caption. Accuracy on the 15 test reports: 0.927.
+- **v2**: a logistic regression says how likely each text block is to be a picture's caption. Accuracy on the 15 test reports: 0.950.
 - **v1**: hand-written rules. Test: 0.921 (raw Docling: 0.813). Kept for comparison, described further down.
 
-Both read one DoclingDocument JSON and write a copy where only `pictures[*].captions` and the matching `parent` / `children` links change. No text is added, removed or renumbered.
+Both read one DoclingDocument JSON and write a copy where only `pictures[*].captions` and the matching `parent` / `children` links change. No text of Docling's is removed or renumbered. v2 adds captions from the PDF at the end of `texts`, if there is a PDF.
 
 ## v2: the model
 
@@ -22,21 +22,38 @@ python -m src.benchmark captions  --split dev --stage 01_raw_docling --stage 05_
 
 `run` also takes `--split test`, `--input` (default `01_raw_docling`; the figure filter's output works too) and `--out`. On dev, each company is predicted by a model trained on the other companies. On test, one model trained on all of dev is used. Both save that final model to `models/caption_v2.json` in the repo (`--model` changes it; with another `--data` folder it goes to `<data>/models/`).
 
-From code: `correct(doc, Model.load(path))` in `model.py` returns the corrected copy and one prediction per picture.
+The PDFs are read from `<data>/00_source_pdfs/`. A report without one is corrected from Docling's text alone.
+
+From code: `correct(doc, Model.load(path))` in `model.py` returns the corrected copy and one prediction per picture. With a PDF:
+
+```python
+found = find_captions(doc, read_pages(pdf_path))  # pdf_text.py
+corrected, predictions = correct(found.doc, model, pdf=found)
+```
 
 ### How it works
 
 1. **Candidates** (`pairs.py`). Text blocks that could be a caption: "Figure N" blocks, blocks Docling labelled `caption`, short headings close to a picture (chart titles) and "(a) ..." panel captions. Never a table's caption, a note, a numbered section heading or a running header / footer. "Table N" only counts for one case: a picture of a table keeps the "Table N" caption Docling gave it. There is no distance limit, except half an inch (36 pt) for short headings. Most of this is v1's candidate finder.
+   **From the PDF** (`pdf_text.py`). `pdftotext` gives every line of the PDF with its place. A line that starts with "Figure N", with the lines that go on, is compared with the Docling block at that place:
+
+   | Docling has | Then |
+   |---|---|
+   | the same text | nothing happens |
+   | at least 80 % of the letters ("rigure 9-4") | its block stays, and now counts as a "Figure N" caption |
+   | nothing there, a cut-off end, two captions in one block, or nonsense | the PDF's caption becomes a new block and a candidate, Docling's block is no candidate any more |
+   | a paragraph, a header, a table caption, a sentence that only mentions the figure | nothing happens |
+
+   A line that Docling has in another block is never a part of the caption. New blocks are ordinary text blocks with an empty `orig`, so the model and the cascade need no special case. At the end, `drop_unused()` takes out those that no picture uses.
 2. **Pairs.** Each picture is paired with every candidate above or below it on the page. Furniture pictures and logos in running headers / footers (same place at the page edge on 3 or more pages) are left out, so they get no caption and don't compete for one.
 3. **Five features** per pair:
 
    | Feature | What it says | Weight |
    |---|---|---|
    | `nearest_block` | no other candidate is closer to this picture | +4.1 |
-   | `usual_side` | how many of the report's captions on nearby pages are on this side of their picture (-1 none, 1 all) | +3.4 |
-   | `nearest_picture` | no other picture is closer to this block | +2.0 |
-   | `docling_link` | Docling already linked the two | +1.5 |
-   | `distance` | points between them, on a log scale (5 vs 20 matters more than 205 vs 220) | -0.7 |
+   | `usual_side` | how many of the report's captions on nearby pages are on this side of their picture (-1 none, 1 all) | +3.6 |
+   | `nearest_picture` | no other picture is closer to this block | +1.9 |
+   | `docling_link` | Docling already linked the two | +1.6 |
+   | `distance` | points between them, on a log scale (5 vs 20 matters more than 205 vs 220) | -0.8 |
 
    Weight = how much the score goes up when the feature goes up by 1 (model trained on all of dev). Pairs whose block holds only a part of the right caption, or more than it (`holds_part`), are left out of the training.
 4. **Probability** (`model.py`). Logistic regression adds up the weighted features and turns the sum into a probability from 0 to 1. Examples from the final model:
@@ -44,19 +61,21 @@ From code: `correct(doc, Model.load(path))` in `model.py` returns the corrected 
    | Block | Probability |
    |---|---|
    | 10 pt away, usual side, linked by Docling | 1.00 |
-   | 50 pt away, usual side, not linked | 0.97 |
-   | caption 250 pt down, with another photo in between | 0.58 |
-   | 15 pt away, wrong side, closer to the picture above | 0.01 |
+   | 50 pt away, usual side, not linked | 0.96 |
+   | caption 250 pt down, with another photo in between | 0.53 |
+   | 15 pt away, wrong side, closer to the picture above | 0.00 |
 
-5. **Decision.** Each picture takes its most likely block if the probability is at least 0.2, otherwise it gets no caption. Several pictures can share a block (one caption under a row of photos).
+5. **Decision** (`decide()`). The pictures of a page are decided together. A picture takes a block with a probability of at least 0.2, or none, and several pictures can share a block (one caption under a row of photos). Using a "Figure N" block gives a bonus once, so a picture moves to a caption that would be left over instead of sharing its neighbour's. A picture whose best block is a line of its own ("Copper") gets no bonus. The best combination is found with the Hungarian method. The bonus (3) was chosen on dev, where 2 to 4 give nearly the same score.
 
-`caption_v2_predictions.csv`, next to the output, has one row per picture. `decision` is `caption`, `pass_on` (a caption was given, but its probability is under 0.5, so a person or a stronger model should look), `none`, or `not_a_figure`. `pass_on` catches only part of the mistakes: 12 of 61 on dev, 8 of 77 on test.
+`caption_v2_predictions.csv`, next to the output, has one row per picture. `decision` is `caption`, `pass_on` (a caption was given, but its probability is under 0.5, so a person or a stronger model should look), `none`, or `not_a_figure`. `pass_on` catches only part of the mistakes: 4 of 39 on dev, 5 of 53 on test.
 
 ### Known limits
 
-Counts are pictures v2 gets wrong for that reason, on the 35 dev and 15 test reports.
+Counts are pictures v2 gets wrong for that reason, on the 35 dev and 15 test reports. Those without a count for both are from the version before the PDF was read.
 
-- A caption Docling never read as text, cut off or merged with another one can't be found (32 dev, 35 test, 25 of those in one report). The picture may then get the next figure's caption. The [cascade](../cascade/README.md) can read some of them from the page.
+- A caption that is printed inside an image can't be found, because the PDF has no letters for it. Together with other captions that Docling didn't read well: 16 dev, 13 test. The [cascade](../cascade/README.md) can read some of them from the page.
+- A damaged block stays in the document next to the caption from the PDF, so that text is there twice.
+- Only "Figure N" captions are taken from the PDF.
 - A caption that doesn't start with "Figure N" often isn't a candidate (5 dev, 9 test).
 - Each picture gets one block; only a bare "Figure 8.1" is joined with the block next to it. If the caption is two blocks, such as a figure line and the chart's title, one is missing (1 dev, 11 test, those all in one report).
 - A short heading near a picture can be its title or just the next heading. All 32 that v2 used on dev were right (27 in one report), none of the 11 on test.
@@ -69,9 +88,9 @@ Results and what else was tried: [the write-up](../../docs/caption_correction.md
 
 ### Code
 
-- `pairs.py`: candidates, pairs, features. `model.py`: model, training data, decision, `correct()`. `compare.py`: the dev comparison. `__main__.py`: the CLI.
+- `pdf_text.py`: captions from the PDF. `pairs.py`: candidates, pairs, features. `model.py`: model, training data, decision, `correct()`. `compare.py`: the dev comparison. `__main__.py`: the CLI.
 - `assign.py`: v1's rules, and the parts v2 reuses (candidate finder, geometry, `apply_captions`, `tree_problems`).
-- Tests: `tests/test_captioning_v2.py` (v2), `tests/test_captioning.py` and `tests/test_captioning_spec.py` (v1).
+- Tests: `tests/test_captioning_v2.py` and `tests/test_captioning_pdf.py` (v2), `tests/test_captioning.py` and `tests/test_captioning_spec.py` (v1).
 
 ---
 
