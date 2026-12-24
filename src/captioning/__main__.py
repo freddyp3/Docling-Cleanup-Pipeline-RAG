@@ -31,6 +31,7 @@ from . import model as M
 from .assign import Options, correct
 from .compare import write_csv
 from .pairs import FEATURES, TESTED
+from .pdf_text import find_captions, read_pages
 
 REPO = Path(__file__).resolve().parents[2]
 DATA = REPO / "benchmark_data"
@@ -90,9 +91,10 @@ def run_v2(data: Path, split: str, input_stage: str, out_stage: str, splits: Pat
         for train, held in M.folds(rows, hashes):
             model_for.update(dict.fromkeys(held, M.fit([r for d in train for r in rows[d]], training_docs=train)))
     out_dir.mkdir(parents=True, exist_ok=True)
-    predictions = []
+    predictions, pdfs = [], M.pdf_files(data)
     for d in docs:
-        fixed, preds = M.correct(json.loads(files[d].read_text()), model_for[d], d)
+        pdf = find_captions(json.loads(files[d].read_text()), read_pages(pdfs[d]) if d in pdfs else [])
+        fixed, preds = M.correct(pdf.doc, model_for[d], d, pdf=pdf)
         (out_dir / files[d].name).write_text(json.dumps(fixed, ensure_ascii=False))
         predictions += preds
     write_csv(out_dir / f"{M.MODEL_NAME}_predictions.csv", predictions, keep_other_docs=True)

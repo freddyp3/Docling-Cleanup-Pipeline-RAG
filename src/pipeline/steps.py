@@ -1,6 +1,6 @@
 """The three steps in order: figure filtering -> caption correction -> table merging.
 
-clean() reads nothing but the document and the trained models it is given: no labels, no other documents. With a
+clean() reads nothing but the document, its PDF and the trained models it is given: no labels, no other documents. With a
 cascade, every step also asks other models about what its logistic regression isn't sure about.
 """
 
@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from src.captioning import model as captioning
 from src.captioning.assign import apply_captions
+from src.captioning.pdf_text import find_captions, read_pages
 from src.filtering import model as filtering
 from src.filtering.apply import annotate, predict
 from src.filtering.features import doc_rows
@@ -45,8 +46,8 @@ class Models:
 def clean(doc: dict, models: Models, cascade: Cascade | None = None, pdf: Path | None = None) -> tuple[dict, dict]:
     """The cleaned copy of a DoclingDocument, and a summary: counts, and the pages a person should look at.
 
-    With a cascade, the summary also says what each of its tiers did. pdf: only used by the cascade, to read captions that
-    Docling missed, if the JSON has no page images.
+    With a cascade, the summary also says what each of its tiers did. pdf: the report itself. Its text has captions that
+    Docling didn't read, and the cascade makes page images from it if the JSON has none.
     """
     # 1. Figure filtering. Pictures that are already furniture (from an earlier run) are left as they are.
     done = {p["self_ref"] for p in doc["pictures"] if p.get("content_layer") == "furniture"}
@@ -59,7 +60,10 @@ def clean(doc: dict, models: Models, cascade: Cascade | None = None, pdf: Path |
     filtered = annotate(apply_captions(doc, {p["ref"]: [] for p in removed}), removed)
 
     # 2. Caption correction, for the pictures that are left.
-    captioned, captions = captioning.correct(filtered, models.captions, second_opinion=run.captions(filtered) if run else None)
+    pages = read_pages(pdf) if pdf is not None else []
+    found = find_captions(filtered, pages) if pages else None
+    start = found.doc if found else filtered  # with the captions from the PDF. Those that no picture uses are taken out again.
+    captioned, captions = captioning.correct(start, models.captions, second_opinion=run.captions(start) if run else None, pdf=found)
 
     # 3. Table merging. Tables of contents are skipped: Docling labels them `document_index`.
     contents = {t["self_ref"] for t in doc["tables"] if t.get("label") == "document_index"}
@@ -76,6 +80,7 @@ def clean(doc: dict, models: Models, cascade: Cascade | None = None, pdf: Path |
         "unsure_pictures": [p["page"] for p in pictures if p["rule"] == "pass_on"],
         "captions_changed": sum(a["captions"] != b["captions"] for a, b in zip(filtered["pictures"], captioned["pictures"])),
         "unsure_captions": [c["page"] for c in captions if c["decision"] == "pass_on"],
+        **({"pdf_captions": [c["page"] for c in captions if c["decision"] != "read" and any(map(found.added, c["refs"].split()))]} if found else {}),
         "tables": len(doc["tables"]),
         "tables_after": len(merged["tables"]),
         "pieces_joined": sum(len(chain) for chain in chains),

@@ -12,7 +12,8 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from src.captioning.assign import tree_problems
+from src.captioning.assign import Box, tree_problems
+from src.captioning.pdf_text import Line, PdfPage
 from src.cascade import pages
 from src.cascade.cascade import Cascade, Memory
 from src.cascade.frontier import FrontierTier
@@ -22,6 +23,7 @@ from src.cascade.types import Answer, CaptionQuestion, ReadQuestion, TierError
 from src.cascade.vlm import VlmTier
 from src.config import Settings
 from src.pipeline import __main__ as cli
+from src.pipeline import steps
 from src.pipeline.__main__ import report as printed
 from src.pipeline.steps import Models, clean
 from src.storage.store import PostgresAnswers, Store
@@ -122,6 +124,34 @@ def test_the_second_reading_does_not_know_the_first(unsure):
 def test_any_doubt_leaves_everything_as_without_a_cascade(unsure, first, second):
     out, summary = run(unsure, Reader(first, second))
     assert out == clean(with_pages(), unsure)[0] and caption(out) == PLAIN and summary["read_captions"] == []
+
+
+def pdf_with(monkeypatch, *lines: tuple[str, float]) -> Path:
+    """A PDF with these lines on page 3: (text, top)"""
+    pages = [PdfPage(612, 792) for _ in range(6)]
+    pages[2].lines = [Line(text, Box(150, top, 450, top - 10)) for text, top in lines]
+    monkeypatch.setattr(steps, "read_pages", lambda path: pages)
+    return Path("report.pdf")
+
+
+def test_claude_reads_a_caption_and_one_from_the_pdf_is_left_over(unsure, monkeypatch):
+    """The one from the PDF had the number before it. It goes, and the numbers have no gap."""
+    pdf = pdf_with(monkeypatch, ("Figure 9: Of nothing", 60))
+    tier = Reader(("on_page", 0.9, READ), ("read", 0.9, READ))
+    out, summary = run(unsure, tier, pdf=pdf)
+    assert "Figure 9: Of nothing" in [c.text for c in tier.questions[0].candidates]  # Claude could have taken it
+    without, _ = run(unsure, Reader(("on_page", 0.9, READ), ("read", 0.9, READ)))
+    assert out == without and out["texts"][4]["text"] == READ and out["texts"][4]["self_ref"] == "#/texts/4"
+    assert summary["read_captions"] == [3] and summary["pdf_captions"] == []
+
+
+def test_claude_reads_a_caption_that_the_pdf_has_too(unsure, monkeypatch):
+    """The text of the PDF is taken, with its own place on the page. It is there once."""
+    pdf = pdf_with(monkeypatch, (READ, 60), ("Figure 9: Of nothing", 80))
+    out, summary = run(unsure, Reader(("on_page", 0.9, READ), ("read", 0.9, READ)), pdf=pdf)
+    assert [t["text"] for t in out["texts"][4:]] == [READ] and caption(out) == [{"$ref": "#/texts/4"}]
+    assert out["texts"][4]["prov"][0]["bbox"]["t"] == 60
+    assert summary["read_captions"] == [] and summary["pdf_captions"] == [3]
 
 
 def test_a_caption_that_docling_did_read_is_linked_not_added(unsure):
@@ -257,9 +287,9 @@ def test_the_frontier_tier_reads_a_caption(unsure, monkeypatch):
     assert all(s["required"] == ["label", "text", "confidence"] for s in schemas) and schemas[1]["properties"]["label"]["enum"] == ["read", "none"]
 
 
-@pytest.mark.parametrize("args", [["--pdf", "x.pdf"], ["--cascade", "--pdf", "missing.pdf"]])
-def test_pdf_needs_the_cascade_and_a_file(args, monkeypatch, capsys):
-    monkeypatch.setattr("sys.argv", ["pipeline", "--file", "report.json", *args])
+@pytest.mark.parametrize("args", [["--split", "dev", "--pdf", "x.pdf"], ["--file", "report.json", "--pdf", "missing.pdf"]])
+def test_pdf_needs_a_file(args, monkeypatch, capsys):
+    monkeypatch.setattr("sys.argv", ["pipeline", *args])
     with pytest.raises(SystemExit):
         cli.main()
     assert "--pdf needs" in (err := capsys.readouterr().err) or "file not found" in err

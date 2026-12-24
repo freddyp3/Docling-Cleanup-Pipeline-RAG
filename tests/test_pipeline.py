@@ -14,10 +14,12 @@ from pathlib import Path
 import pytest
 
 from src.benchmark.combined import STAGES
-from src.captioning.assign import tree_problems
+from src.captioning.assign import Box, tree_problems
+from src.captioning.pdf_text import Line, PdfPage
 from src.merging import __main__ as merging_cli
 from src.merging import model as merging
 from src.pipeline import __main__ as cli
+from src.pipeline import steps
 from src.pipeline.steps import Models, clean
 from tests.test_captioning import make_doc
 from tests.test_filtering_features import png_uri
@@ -152,6 +154,52 @@ def test_document_without_pictures_tables_or_pages(models):
     assert clean(doc, models)[0] == doc
 
 
+# ---------- with the PDF ----------
+
+
+CUT, WHOLE = "Figure 1: Property", "Figure 1: Property map of the northern claims"
+
+
+@pytest.fixture
+def pdf(monkeypatch, tmp_path) -> Path:
+    """A PDF whose page 3 holds the whole caption of the map, and a caption that fits no picture."""
+    pages = [PdfPage(612, 792) for _ in range(6)]
+    pages[2].lines = [Line("Figure 9: Of nothing", Box(150, 60, 300, 50)), Line(WHOLE, Box(150, 340, 450, 330))]
+    monkeypatch.setattr(steps, "read_pages", lambda path: pages if path.name == "report.pdf" else [])
+    (tmp_path / "report.pdf").write_bytes(b"")
+    return tmp_path / "report.pdf"
+
+
+def test_a_cut_off_caption_comes_from_the_pdf(models, pdf):
+    doc = report(CUT)
+    before = copy.deepcopy(doc)
+    out, summary = clean(doc, models, pdf=pdf)
+    n = len(doc["texts"])
+    assert doc == before and tree_problems(out) == []
+    assert [t["text"] for t in out["texts"]] == [*(t["text"] for t in doc["texts"]), WHOLE]  # Docling's texts all stay, the unused one is gone
+    assert out["pictures"][6]["captions"] == [{"$ref": f"#/texts/{n}"}] and out["texts"][n]["parent"] == {"$ref": "#/pictures/6"}
+    assert summary["pdf_captions"] == [3] and "from the PDF, because Docling didn't read them well: 1 (page 3)" in cli.report(summary)
+    # everything else is as without the PDF
+    plain, plain_summary = clean(doc, models)
+    assert out["tables"] == plain["tables"] and [p["content_layer"] for p in out["pictures"]] == [p["content_layer"] for p in plain["pictures"]]
+    assert {k: v for k, v in summary.items() if k != "pdf_captions"} == plain_summary
+
+
+def test_the_pdf_changes_nothing_if_docling_read_the_caption(models, pdf):
+    out, summary = clean(report(WHOLE), models, pdf=pdf)
+    assert out == clean(report(WHOLE), models)[0] and summary["pdf_captions"] == []
+
+
+def test_a_second_run_with_the_pdf_changes_nothing(models, pdf):
+    once, _ = clean(report(CUT), models, pdf=pdf)
+    assert clean(once, models, pdf=pdf)[0] == once
+
+
+def test_a_pdf_that_cannot_be_read_is_as_none(models, pdf):
+    other = pdf.with_name("other.pdf")
+    assert clean(report(CUT), models, pdf=other) == clean(report(CUT), models)
+
+
 # ---------- command line ----------
 
 
@@ -176,6 +224,14 @@ def test_one_file(file, monkeypatch, capsys):
     first = out.read_bytes()
     run(monkeypatch, "--file", file, "--out", out)
     assert out.read_bytes() == first
+
+
+def test_one_file_with_its_pdf(file, pdf, monkeypatch, capsys):
+    file.write_text(json.dumps(report(CUT)))
+    run(monkeypatch, "--file", file, "--pdf", pdf)
+    out = json.loads(file.with_name("report_clean.json").read_text())
+    assert out == clean(report(CUT), Models.load(), pdf=pdf)[0] and out["texts"][-1]["text"] == WHOLE
+    assert "didn't read them well: 1 (page 3)" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("content, message", [
@@ -266,6 +322,17 @@ def test_test_documents_get_the_trained_models(benchmark, monkeypatch):
     monkeypatch.setattr(cli, "company_models", lambda *a: pytest.fail("trained on test"))
     used = split_run(benchmark, "test", monkeypatch)
     assert all(m == Models.load() for m in used.values())
+
+
+def test_split_with_a_pdf_for_only_some_documents(benchmark, monkeypatch, capsys):
+    (benchmark / "00_source_pdfs").mkdir()
+    (benchmark / "00_source_pdfs" / f"{DOCS[2]}.pdf").write_bytes(b"")
+    pages = [PdfPage(612, 792) for _ in range(6)]
+    pages[2].lines = [Line("Figure 1: Same map of the whole northern area", Box(150, 340, 450, 330))]
+    monkeypatch.setattr(steps, "read_pages", lambda path: pages)
+    (benchmark / "splits.json").write_text(json.dumps({"dev": [], "test": DOCS}))
+    run(monkeypatch, "--split", "test", "--data", benchmark, "--splits", benchmark / "splits.json")
+    assert "didn't read them well: 1\n" in capsys.readouterr().out.split("All 5 documents")[1]
 
 
 def test_training_on_another_data_folder_does_not_touch_the_trained_model(benchmark, monkeypatch):

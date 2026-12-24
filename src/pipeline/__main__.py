@@ -1,7 +1,8 @@
 """CLI for the end-to-end pipeline: figure filtering -> caption correction -> table merging.
 
 python -m src.pipeline --file report.json [--out report_clean.json]   # any raw Docling JSON
-python -m src.pipeline --file report.json --pdf report.pdf --cascade   # Claude also reads captions that Docling missed
+python -m src.pipeline --file report.json --pdf report.pdf            # also uses captions from the PDF that Docling didn't read
+python -m src.pipeline --file report.json --pdf report.pdf --cascade  # and Claude reads those that are only in an image
 python -m src.pipeline --split dev|test [--out DIR]                   # the benchmark documents -> <data>/07_pipeline/
 
 --file and --split test use the trained models in models/. --split dev trains its own, so that every document is cleaned by
@@ -51,7 +52,7 @@ def clean_file(path: Path, out: Path, models: Models, cascade: Cascade | None = 
     """Read, clean and write one document (same formatting as Docling's own JSON), and print what was done."""
     start = time.perf_counter()
     doc = read_document(path)
-    cleaned, summary = clean(doc, models, cascade, pdf) if cascade is not None else clean(doc, models)
+    cleaned, summary = clean(doc, models, cascade, pdf) if cascade is not None or pdf is not None else clean(doc, models)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(cleaned, indent=2), encoding="utf-8")
     print(f"{path.name}: {summary['pages']} pages, {time.perf_counter() - start:.1f} s\n{report(summary)}")
@@ -69,9 +70,11 @@ def report(s: dict, show_pages: bool = True) -> str:
 
     removed = {name: s[f"removed_{kind}"] for kind, name in KINDS.items()}
     cascade, read = [], []
+    if "pdf_captions" in s:
+        read.append(f"            from the PDF, because Docling didn't read them well: {count(s['pdf_captions'])}")
     if "asked_vlm" in s:
         cascade = [f"{name}: asked {s[f'asked_{t}']}, solved {s[f'solved_{t}']}, failed {s[f'failed_{t}']}" for t, name in TIERS.items()]
-        read = [f"            read from the page by the frontier model, please check: {count(s['read_captions'])}"]
+        read.append(f"            read from the page by the frontier model, please check: {count(s['read_captions'])}")
         cascade.append(f"answers remembered from before: {s['remembered']}")
     return "\n".join([
         f"  Pictures: {sum(removed.values())} of {s['pictures']} removed: " + ", ".join(f"{n} {name}" for name, n in removed.items()),
@@ -99,7 +102,8 @@ def clean_split(data: Path, splits: Path, split: str, out: Path, cascade: Cascad
     for d in docs:
         summaries.append(clean_file(files[d], out / files[d].name, models_of[d], cascade, pdfs / f"{d}.pdf" if (pdfs / f"{d}.pdf").is_file() else None))
         gc.collect()
-    total = {k: sum((s[k] for s in summaries), type(v)()) for k, v in summaries[0].items()}
+    kinds = {k: type(v) for s in summaries for k, v in s.items()}  # not every document has a PDF
+    total = {k: sum((s.get(k, kind()) for s in summaries), kind()) for k, kind in kinds.items()}
     print(f"\nAll {len(docs)} documents, {total['pages']} pages -> {out}\n{report(total, show_pages=False)}")
 
 
@@ -123,10 +127,10 @@ def main() -> None:
     ap.add_argument("--data", type=Path, default=REPO / "benchmark_data")
     ap.add_argument("--splits", type=Path, default=REPO / "splits.json")
     ap.add_argument("--cascade", action="store_true", help="ask other models about everything that is unsure (see src/config.py)")
-    ap.add_argument("--pdf", type=Path, help="with --file and --cascade: the report, to read captions that Docling missed (needs pdftoppm)")
+    ap.add_argument("--pdf", type=Path, help="with --file: the report, for captions that Docling didn't read well (needs poppler)")
     a = ap.parse_args()
-    if a.pdf and not (a.file and a.cascade):
-        ap.error("--pdf needs --file and --cascade")
+    if a.pdf and not a.file:
+        ap.error("--pdf needs --file")
     if a.pdf and not a.pdf.is_file():
         ap.error(f"file not found: {a.pdf}")
     if a.split:
