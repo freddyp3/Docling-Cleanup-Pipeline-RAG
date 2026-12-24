@@ -32,7 +32,7 @@ python -m src.workers start --concurrency 4 --beat
 python -m src.workers enqueue FOLDER
 ```
 
-If a worker dies, its document goes back in the queue and continues from its last checkpoint. Details: [src/workers](src/workers/README.md).
+`FOLDER` holds the Docling JSONs, each with its PDF next to it under the same name (optional, as above). If a worker dies, its document goes back in the queue and continues from its last checkpoint. Details: [src/workers](src/workers/README.md).
 
 ## Results
 
@@ -64,7 +64,6 @@ How each step works, what else was tried, and what it still gets wrong:
 
 - English only.
 - Captions of tables aren't corrected.
-- The parallel workers don't read the PDFs yet, so they correct fewer captions.
 - Tables that continue in the next column of the same page aren't merged.
 
 ## Development

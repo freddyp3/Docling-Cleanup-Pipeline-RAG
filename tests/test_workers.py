@@ -35,7 +35,8 @@ from src.workers import app as app_module
 from src.workers import tasks
 from src.workers.app import CONFIG, QUEUE, app, configure, queue_length, settings, worker_argv
 from tests.test_cascade import fake_server
-from tests.test_pipeline import report
+from tests.test_pipeline import CUT, WHOLE, report
+from tests.test_pipeline import pdf as pdf  # noqa: PLC0414 - a fixture
 from tests.test_storage import expire, items, row, snapshot, sql
 
 pytest_plugins = "tests.services"
@@ -240,6 +241,18 @@ def test_ingest_done_then_skipped(ready, folder, caplog):
     assert snapshot(ready.database_url, document_id) == before
     assert tasks.ingest(999, ready, "w") == "skipped"
     assert heartbeats() == []
+
+
+@pytest.mark.parametrize("name, used", [("report.pdf", True), ("another.pdf", False)])
+def test_the_pdf_next_to_the_json(ready, folder, pdf, caplog, name, used):
+    """Only the one with the same name. Its path isn't logged: quiet() checks that."""
+    (folder / name).write_bytes(b"")
+    document_id = add(ready, folder, json.dumps(report(CUT)).encode())
+    assert tasks.ingest(document_id, ready, "w") == "done"
+    texts = [r[0] for r in sql(ready.database_url, "SELECT text FROM texts WHERE document_id = %s", (document_id,))]
+    captions = [r[0] for r in sql(ready.database_url, "SELECT caption FROM pictures WHERE document_id = %s", (document_id,))]
+    assert (texts.count(WHOLE), WHOLE in captions, CUT in texts) == (int(used), used, True)
+    assert ("1 captions from the PDF" in caplog.text) is used
 
 
 def test_a_checkpoint_is_not_cleaned_again(ready, folder, monkeypatch):

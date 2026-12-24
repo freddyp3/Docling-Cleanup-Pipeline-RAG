@@ -13,7 +13,7 @@ python -m src.pipeline --split dev                                  # the benchm
 python -m src.benchmark.combined --split dev                        # score the result on all three methods
 ```
 
-`--file` needs only this repo and the input file: no data folder, no internet. The PDF is optional: with `--pdf`, captions that Docling lost, cut off or glued together come from the PDF's own text. That needs `pdftotext` from poppler. `--split` finds the PDFs in `00_source_pdfs/` by itself, and the workers don't read them. Without `--out` it writes `report_clean.json` next to the input. A report takes about 0.7 s (dev: at most 3.3 s), with the PDF about 1 s more.
+`--file` needs only this repo and the input file: no data folder, no internet. The PDF is optional: with `--pdf`, captions that Docling lost, cut off or glued together come from the PDF's own text. That needs `pdftotext` from poppler. `--split` finds the PDFs in `00_source_pdfs/` by itself, and the [workers](../workers/README.md) use the one next to the JSON. Without `--out` it writes `report_clean.json` next to the input. A report takes about 0.7 s (dev: at most 3.3 s), with the PDF about 1 s more.
 
 From code: `cleaned, summary = clean(doc, Models.load(), pdf=path)`, both from `src.pipeline.steps`. `doc` is the JSON as a dict.
 

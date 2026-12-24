@@ -43,7 +43,7 @@ Claude may also read a caption from the page, if none of the blocks holds it. It
 python -m src.pipeline --file report.json --pdf report.pdf --cascade
 ```
 
-`--split` finds the PDFs in `00_source_pdfs/` by itself. The workers only use images from the JSON.
+`--split` finds the PDFs in `00_source_pdfs/` by itself. The workers use the PDF next to the JSON.
 
 - Only Claude does this, never the local model.
 - It reads twice, the second time from a close-up and without the first answer. Both have to be the same, with a confidence of at least 0.8. Otherwise nothing changes.

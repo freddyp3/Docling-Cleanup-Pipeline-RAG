@@ -221,10 +221,12 @@ def _claimed(claim: Claim, settings: Settings, models: Models, steps: Steps) -> 
 def _checkpoint(claim: Claim, settings: Settings, models: Models, steps: Steps) -> None:
     doc = _read(claim)
     start = time.perf_counter()
-    cleaned, summary = steps.run(lambda _: _clean(doc, models, settings))
+    cleaned, summary = steps.run(lambda _: _clean(doc, models, settings, pdf_of(claim)))
     log.info("document %s: clean %.1f s", claim.document_id, time.perf_counter() - start)
     if counts := ", ".join(f"{name} {summary[name]}" for name in COUNTS if name in summary):
         log.info("document %s: %s", claim.document_id, counts)
+    if "pdf_captions" in summary:
+        log.info("document %s: %s captions from the PDF", claim.document_id, len(summary["pdf_captions"]))
     steps.run(lambda store: store.save_cleaned(claim, cleaned, summary))
 
 
@@ -242,12 +244,18 @@ def _read(claim: Claim) -> dict:
     return doc
 
 
-def _clean(doc: dict, models: Models, settings: Settings) -> tuple[dict, dict]:
+def pdf_of(claim: Claim) -> Path | None:
+    """The PDF next to the JSON, with the same name. A document without one is cleaned from its JSON alone."""
+    pdf = Path(claim.path).with_suffix(".pdf")
+    return pdf if pdf.is_file() else None
+
+
+def _clean(doc: dict, models: Models, settings: Settings, pdf: Path | None = None) -> tuple[dict, dict]:
     """With the cascade if one of its models is switched on. Its answers are saved one by one, so a crash asks nothing twice."""
     if not (settings.vlm_enabled or settings.frontier_enabled):
-        return clean(doc, models)
+        return clean(doc, models, None, pdf)
     with PostgresAnswers(settings.need("database_url")) as answers:
-        return clean(doc, models, Cascade.from_settings(settings, answers))
+        return clean(doc, models, Cascade.from_settings(settings, answers), pdf)
 
 
 def _save_items(store: Store, claim: Claim, settings: Settings) -> None:

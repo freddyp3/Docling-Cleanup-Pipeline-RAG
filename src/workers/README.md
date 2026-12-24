@@ -20,6 +20,8 @@ python -m src.workers recover                    # after a crash, or if Redis lo
 python -m src.workers retry ID                   # a failed document again
 ```
 
+If the PDF of a report is next to its JSON with the same name (`report.json`, `report.pdf`), its text is used for [captions that Docling didn't read well](../captioning/README.md). That needs `pdftotext` from poppler on every worker. Put the PDF there before you enqueue: a document is known by its JSON, so one that is done isn't cleaned again when a PDF is added later.
+
 Every worker must be able to read the files at the path they were enqueued from. If a model of the [cascade](../cascade/README.md) is switched on in `.env`, the workers use it: both are off by default.
 
 ## What happens when something breaks
