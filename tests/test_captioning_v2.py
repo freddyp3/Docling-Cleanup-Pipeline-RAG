@@ -12,7 +12,7 @@ from src.benchmark.captions import GtCaption
 from src.captioning import compare
 from src.captioning.__main__ import run_v2
 from src.captioning.assign import tree_problems
-from src.captioning.model import Model, best_blocks, correct, fit, holds_part, load_rows, matrix
+from src.captioning.model import Model, best_blocks, correct, decide, fit, holds_part, load_rows, matrix
 from src.captioning.pairs import FEATURES, TESTED, candidates, doc_rows, pictures_in_play
 from tests.test_captioning import caps, make_doc
 
@@ -155,6 +155,53 @@ def test_best_blocks_takes_the_most_likely_and_the_first_on_a_tie():
 
 
 # ---------- decision and output ----------
+
+
+def pairs(*items):
+    """(picture, block, probability, "Figure N" or not), all on one page"""
+    return [{"page": 1, "picture": p, "refs": b, "figure_n": int(n)} for p, b, _, n in items], np.array([x[2] for x in items])
+
+
+def chosen(*items, **kw):
+    return {pic: r["refs"] for pic, (_, r) in decide(*pairs(*items), **kw).items()}
+
+
+def test_two_figures_dont_share_a_caption_while_another_is_left_over():
+    """The upper caption is a bit closer to the lower photo than its own."""
+    page = [("top", "7", 0.7, 1), ("top", "8", 0.01, 1), ("low", "7", 0.7, 1), ("low", "8", 0.4, 1)]
+    assert chosen(*page) == {"top": "7", "low": "8"}
+    assert chosen(*page, bonus=0) == {"top": "7", "low": "7"}
+    assert chosen(*reversed(page)) == {"top": "7", "low": "8"}
+
+
+def test_a_row_of_photos_shares_the_only_caption():
+    assert chosen(("a", "1", 0.9, 1), ("b", "1", 0.6, 1), ("c", "1", 0.1, 1)) == {"a": "1", "b": "1"}
+    # a second caption that fits none of them changes nothing
+    assert chosen(("a", "1", 0.9, 1), ("b", "1", 0.6, 1), ("a", "2", 0.001, 1), ("b", "2", 0.001, 1)) == {"a": "1", "b": "1"}
+
+
+def test_the_title_of_a_group_does_not_replace_a_charts_own_line():
+    page = [("a", "copper", 0.7, 0), ("a", "fig", 0.4, 1), ("b", "zinc", 0.7, 0), ("b", "fig", 0.4, 1)]
+    assert chosen(*page) == {"a": "copper", "b": "zinc"}
+
+
+def test_pages_are_decided_apart_and_the_cutoff_holds():
+    rows, probs = pairs(("a", "1", 0.9, 1), ("b", "2", 0.19, 0))
+    rows[1]["page"] = 2
+    assert list(decide(rows, probs)) == ["a"] and decide([], np.zeros(0)) == {}
+
+
+def test_the_second_opinion_gets_the_chosen_block_first():
+    """Not the most likely one: the cascade takes the first as the guess."""
+    doc = make_doc(
+        pictures=[(1, (100, 700, 500, 500), []), (1, (100, 480, 500, 250), [])],
+        texts=[(1, (150, 493, 450, 486), "caption", "Photo 1: Top"), (1, (150, 235, 450, 225), "caption", "Photo 2: Bottom")],
+    )
+    seen = {}
+    out, _ = correct(doc, model(usual_side=0.0, docling_link=0.0), second_opinion=lambda pic, decision, blocks: seen.update({pic["self_ref"]: blocks}))
+    assert caps(out) == {"#/pictures/0": ["#/texts/0"], "#/pictures/1": ["#/texts/1"]}
+    low = seen["#/pictures/1"]
+    assert low[0][1] == ["#/texts/1"] and low[0][0] < low[1][0]
 
 
 def two_photos(**kw):

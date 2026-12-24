@@ -17,7 +17,7 @@ from src.benchmark.captions import OUTCOMES, GtCaption, json_files, outcome
 from src.filtering.model import cv_groups
 
 from .assign import Options, assign, is_figure_pattern
-from .model import CUTOFF, best_blocks, fit, folds, load_rows, matrix
+from .model import BONUS, CUTOFF, best_blocks, decide, fit, folds, load_rows, matrix
 from .pairs import FEATURES, TESTED
 
 CUTOFFS = (0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.6, 0.7)
@@ -55,8 +55,13 @@ def probability_error(rows: dict[str, list[dict]], probs: dict[str, np.ndarray])
 
 
 def most_likely(rows, probs, cutoff: float = CUTOFF) -> Captions:
-    """v2's rule: every picture takes its most likely block at or above the cutoff."""
+    """The first v2 rule: every picture on its own takes its most likely block at or above the cutoff."""
     return {(d, pic): r["refs"].split() for d in rows for pic, (p, r) in best_blocks(rows[d], probs[d]).items() if p >= cutoff}
+
+
+def page_together(rows, probs, cutoff: float = CUTOFF, bonus: float = BONUS) -> Captions:
+    """v2's rule: the best combination on each page."""
+    return {(d, pic): r["refs"].split() for d in rows for pic, (_, r) in decide(rows[d], probs[d], cutoff, bonus).items()}
 
 
 def one_to_one(rows, probs, cutoff: float = CUTOFF) -> Captions:
@@ -187,27 +192,28 @@ def run(data_dir: Path, docs: list[str], out_dir: Path, log=print) -> None:
     table = [
         line("v1 rules", v1[36]),
         line("nearest caption-like text", nearest),
-        line("logistic regression (5 features)", most_likely(rows, lr)),
-        line("logistic regression (all 12)", most_likely(rows, out_of_fold(rows, hashes, logistic, everything))),
-        line("random forest (5 features)", most_likely(rows, rf)),
-        line("random forest (all 12)", most_likely(rows, out_of_fold(rows, hashes, forest, everything))),
+        line("logistic regression (5 features)", page_together(rows, lr)),
+        line("logistic regression (5 features), each picture on its own", most_likely(rows, lr)),
+        line("logistic regression (all 12)", page_together(rows, out_of_fold(rows, hashes, logistic, everything))),
+        line("random forest (5 features)", page_together(rows, rf)),
+        line("random forest (all 12)", page_together(rows, out_of_fold(rows, hashes, forest, everything))),
         line("logistic regression (5 features) one-to-one", one_to_one(rows, lr)),
     ]
     ablation = []
     for name, used in [("the 5 features", features), *((f"without {f}", [x for x in features if x != f]) for f in features),
                        *((f"plus {f}", [*features, f]) for f in TESTED)]:
         probs = out_of_fold(rows, hashes, logistic, used)
-        ablation.append({**line(name, most_likely(rows, probs)), "probability_error": probability_error(rows, probs)})
-    mine, old = per_company(outcomes(truth, most_likely(rows, lr)), groups), per_company(base, groups)
-    errors = error_list(rows, lr, truth, most_likely(rows, lr), texts)
+        ablation.append({**line(name, page_together(rows, probs)), "probability_error": probability_error(rows, probs)})
+    mine, old = per_company(outcomes(truth, page_together(rows, lr)), groups), per_company(base, groups)
+    errors = error_list(rows, lr, truth, page_together(rows, lr), texts)
     write_csv(out_dir / "comparison_dev.csv", table)
     write_csv(out_dir / "features_dev.csv", ablation)
-    write_csv(out_dir / "cutoffs_dev.csv", [line(f"{n} {c}", most_likely(rows, p, c)) for n, p in (("logistic regression", lr), ("random forest", rf)) for c in CUTOFFS])
+    write_csv(out_dir / "cutoffs_dev.csv", [line(f"{n} {c}", page_together(rows, p, c)) for n, p in (("logistic regression", lr), ("random forest", rf)) for c in CUTOFFS])
     write_csv(out_dir / "v1_max_gap_dev.csv", [line(f"v1 max gap {g} pt", v1[g]) for g in MAX_GAPS])
     write_csv(out_dir / "companies_dev.csv", [{"company": g, "pictures": mine[g][1], "v1_right": old[g][0], "v2_right": mine[g][0]} for g in mine])
     write_csv(out_dir / "errors_dev.csv", errors)
     for r in table + ablation[1:]:
-        log(f"{r['method']:<54}{r['right']:>6}{r['accuracy']:>8.4f}  wrong {r['wrong']:>3}  missing {r['missing']:>3}  extra {r['extra']:>2}"
+        log(f"{r['method']:<62}{r['right']:>6}{r['accuracy']:>8.4f}  wrong {r['wrong']:>3}  missing {r['missing']:>3}  extra {r['extra']:>2}"
             f"  companies +{r['companies_better_than_v1']} -{r['companies_worse_than_v1']}")
     for c, n in Counter(e["cause"] for e in errors).most_common():
         log(f"  {n:>3}  {c}")

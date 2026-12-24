@@ -1,7 +1,8 @@
 """Caption correction v2, step 2: the model and the decision.
 
-Logistic regression gives every (picture, block) pair a probability. Each picture then takes its most likely block if
-the probability reaches CUTOFF, otherwise no caption. A block can be the caption of several pictures (a row of photos).
+Logistic regression gives every (picture, block) pair a probability. Then decide() picks the captions of a page together: a
+picture takes a likely block or none, a block can be the caption of several pictures (a row of photos), and a "Figure N" caption
+that nobody uses counts against the choice.
 The fitted model is saved as JSON and applied with numpy, like the other two methods.
 """
 
@@ -9,6 +10,7 @@ from __future__ import annotations
 
 import json
 import unicodedata
+from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
@@ -24,6 +26,7 @@ from .pairs import FEATURES, doc_rows, pictures_in_play
 
 CUTOFF = 0.2  # middle of the flat region on dev (0.05 to 0.3)
 UNSURE = 0.5  # a caption below this probability is still given, but the picture is marked pass_on
+BONUS = 3.0  # for using a "Figure N" caption, on the scale of the model's score. Flat on dev from 2 to 4.
 C, MAX_ITER = 1.0, 1000
 MODEL_NAME = "caption_v2"
 
@@ -41,6 +44,7 @@ class Model:
     intercept: float
     cutoff: float = CUTOFF
     unsure: float = UNSURE
+    bonus: float = BONUS
     training_docs: list[str] = field(default_factory=list)
 
     def proba(self, rows: list[dict]) -> np.ndarray:
@@ -126,6 +130,55 @@ def best_blocks(rows: list[dict], probs: np.ndarray) -> dict[str, tuple[float, d
     return best
 
 
+def decide(rows: list[dict], probs: np.ndarray, cutoff: float = CUTOFF, bonus: float = BONUS) -> dict[str, tuple[float, dict]]:
+    """{picture: (probability, row)} of the pictures that get a caption: the best combination on each page.
+
+    Every picture on its own would take its most likely block. With two figures below each other, both can then take the caption
+    between them, and the other caption is left over. So a "Figure N" block adds the bonus once, if any picture uses it. Only a
+    picture that would take a "Figure N" caption anyway gets the bonus: one below the cutoff stays without a caption, and one with a
+    line of its own ("Copper") keeps it, because then the "Figure N" caption is the one of its group."""
+    pages = defaultdict(list)
+    for r, p in zip(rows, probs):
+        pages[r["page"]].append((r, float(p)))
+    out: dict[str, tuple[float, dict]] = {}
+    for pairs in pages.values():
+        out.update(_decide_page(pairs, _logit(cutoff), bonus))
+    return out
+
+
+def _logit(p: float) -> float:
+    p = min(max(p, 1e-4), 1 - 1e-4)
+    return float(np.log(p / (1 - p)))
+
+
+def _decide_page(pairs: list[tuple[dict, float]], least: float, bonus: float) -> dict[str, tuple[float, dict]]:
+    alone = {}  # each picture on its own
+    for r, p in pairs:
+        if _logit(p) >= least and (r["picture"] not in alone or p > alone[r["picture"]][0]):
+            alone[r["picture"]] = (p, r)
+    figure_n = {r["refs"] for r, _ in pairs if r["figure_n"]}
+    if len({r["picture"] for r, _ in pairs}) < 2 or not figure_n - {r["refs"] for _, r in alone.values()}:
+        return alone  # nothing is left over
+    from scipy.optimize import linear_sum_assignment
+
+    # One row per picture. Columns: every block once, with its bonus, then for every picture its own choice without a bonus.
+    pictures, blocks = list(dict.fromkeys(r["picture"] for r, _ in pairs)), list(dict.fromkeys(r["refs"] for r, _ in pairs))
+    impossible = -1e6
+    gain = np.full((len(pictures), len(blocks) + len(pictures)), impossible)
+    chosen: dict[tuple[int, int], tuple[float, dict]] = {}
+    for r, p in pairs:
+        i, j = pictures.index(r["picture"]), blocks.index(r["refs"])
+        switch = r["picture"] in alone and alone[r["picture"]][1]["figure_n"]
+        value = _logit(p) - least + (bonus if r["figure_n"] and switch else 0.0)
+        if value >= 0:
+            gain[i, j], chosen[i, j] = value, (p, r)
+    for i, picture in enumerate(pictures):
+        gain[i, len(blocks) + i] = _logit(alone[picture][0]) - least if picture in alone else 0.0
+        if picture in alone:
+            chosen[i, len(blocks) + i] = alone[picture]
+    return {pictures[i]: chosen[i, j] for i, j in zip(*linear_sum_assignment(-gain)) if (i, j) in chosen}
+
+
 def add_caption(doc: dict, picture: dict, text: str) -> tuple[dict, str]:
     """A copy of doc with a new text block at the end of `texts`, and its ref. If the page already got this text for another
     picture, it is the same block. Docling didn't read it, so `orig` is empty, and its place is that of the picture."""
@@ -147,20 +200,21 @@ def correct(doc: dict, model: Model, name: str = "",
 
     decision: caption, pass_on (caption given, but the model is unsure), read (by second_opinion), none, or not_a_figure (furniture, running header / footer).
     second_opinion: called for every picture that can have a caption, with the decision and (probability, text refs) of its blocks,
-    the most likely one first. Returns the refs of the caption, [] for no caption, a text that is on the page but in no block, or None to leave the decision as it is."""
+    the chosen one first, then the most likely ones. Returns the refs of the caption, [] for no caption, a text that is on the page but in no block, or None to leave the decision as it is."""
     rows = doc_rows(name, doc)
     probs = model.proba(rows) if rows else np.zeros(0)
     best = best_blocks(rows, probs)
+    taken = decide(rows, probs, model.cutoff, model.bonus)
     in_play = {p.ref for p in pictures_in_play(doc)}
     texts = {t["self_ref"]: t.get("text", "") for t in doc.get("texts", [])}
     captions, predictions = {}, []
     for pic in doc.get("pictures", []):
         ref = pic["self_ref"]
-        p, row = best.get(ref, (0.0, None))
-        given = row["refs"].split() if row and p >= model.cutoff else []
+        p, row = taken.get(ref) or best.get(ref, (0.0, None))
+        given = row["refs"].split() if ref in taken else []
         decision = "not_a_figure" if ref not in in_play else "none" if not given else "caption" if p >= model.unsure else "pass_on"
         if decision != "not_a_figure" and second_opinion is not None:
-            blocks = sorted(((float(q), r["refs"].split()) for r, q in zip(rows, probs) if r["picture"] == ref), key=lambda b: -b[0])
+            blocks = sorted(((float(q), r["refs"].split()) for r, q in zip(rows, probs) if r["picture"] == ref), key=lambda b: (b[1] != given, -b[0]))
             if (answer := second_opinion(pic, decision, blocks)) is not None:
                 if isinstance(answer, str):
                     doc, ref_read = add_caption(doc, pic, answer)
